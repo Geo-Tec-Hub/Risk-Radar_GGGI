@@ -20,7 +20,12 @@
       @if (f.pendingId) {
         <p class="af__note af__note--warn" role="status">
           {{ f.pendingMine ? 'Your change' : 'A change' }} to this assessment is waiting for the provincial
-          administrator's approval. The map shows the approved values until then.
+          administrator's approval. The map and the summary above show the approved values until then.
+          @if (f.pendingAfter; as a) {
+            <br />Waiting values: Hazard Index (H) {{ a.hazard | number: '1.0-4' }}, Sector Index (E)
+            {{ a.exposure | number: '1.0-4' }}, present exposure {{ a.score | number: '1.0-4' }}@if (a.category) { ({{ a.category }}) }.
+            They replace the summary once the administrator approves.
+          }
         </p>
       } @else if (f.needsApproval && f.canSubmit) {
         <p class="af__note">Your changes are sent to the provincial administrator for approval before they appear on the map.</p>

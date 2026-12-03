@@ -60,6 +60,9 @@ export class OpenlayersMapComponent implements AfterViewInit, OnDestroy {
   /** False until a complete selection (or a hazard map) exists: the map then
    * shows the base map only, at the default country view (NOTED-17). */
   readonly showDivisions = input<boolean>(true);
+  /** NOTED-20: experts may open divisions marked 'sector not present' to enter
+   * their own assessment (the official data says absent; they may know better). */
+  readonly allowNotApplicable = input<boolean>(false);
   /** The ticked hazard map (Drought / Flood / Landslide), or null. */
   readonly hazardMap = input<'drought' | 'flood' | 'landslide' | null>(null);
   readonly hazardMapChange = output<'drought' | 'flood' | 'landslide' | null>();
@@ -372,7 +375,7 @@ export class OpenlayersMapComponent implements AfterViewInit, OnDestroy {
     // there is no division panel to open for it.
     if (this.layer() === 'hazard') return false;
     const unit = this.unitsByCode().get(feature.get('ds_code') as string);
-    return unit?.state !== 'not_applicable';
+    return unit?.state !== 'not_applicable' || this.allowNotApplicable();
   }
 
   // ---- DSD labels and transparency (experts, NOTED-15) -------------------

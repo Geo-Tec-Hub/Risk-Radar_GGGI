@@ -51,6 +51,8 @@ export interface AssessmentForm {
   readonly pendingKind?: string | null;
   readonly pendingAt?: string | null;
   readonly pendingMine?: boolean;
+  /** NOTED-20: the figures the waiting change would give. */
+  readonly pendingAfter?: { hazard?: number | null; exposure?: number | null; raw?: number | null; score?: number | null; category?: string | null } | null;
   readonly canUndo?: boolean;
   readonly needsApproval?: boolean;
 }

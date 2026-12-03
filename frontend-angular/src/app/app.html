@@ -15,6 +15,10 @@
         <a routerLink="/admin/approvals" routerLinkActive="is-active">Approvals</a>
         <a routerLink="/admin/accounts" routerLinkActive="is-active">Accounts</a>
         <a routerLink="/admin/registrations" routerLinkActive="is-active">Registrations</a>
+        <a routerLink="/admin/messages" routerLinkActive="is-active">Messages</a>
+      }
+      @if (auth.hasRole('expert') || auth.hasRole('data_officer') || auth.hasRole('community')) {
+        <a routerLink="/my-requests" routerLinkActive="is-active">My requests</a>
       }
       @if (auth.hasRole('admin') || auth.hasRole('data_sharing_admin')) {
         <a routerLink="/admin/data-requests" routerLinkActive="is-active">Data requests</a>

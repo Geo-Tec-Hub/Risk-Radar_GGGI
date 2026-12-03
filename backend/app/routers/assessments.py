@@ -98,6 +98,9 @@ class AssessmentForm(BaseModel):
     pendingKind: Optional[str] = None
     pendingAt: Optional[str] = None
     pendingMine: bool = False
+    # NOTED-20: the figures the waiting change would give ({hazard, exposure,
+    # raw, score, category}), so the person can see them beside the map's.
+    pendingAfter: Optional[dict] = None
     canUndo: bool = False
     needsApproval: bool = False
 
@@ -192,6 +195,14 @@ def may_write_track(user: Optional[CurrentUser], track: str,
     if not user.has_role("community"):
         return False, "the community track is for accounts with the community role"
     return True, None
+
+
+def _waiting_after(waiting) -> Optional[dict]:
+    if not waiting:
+        return None
+    p = waiting.get("payload")
+    p = json.loads(p) if isinstance(p, str) else (p or {})
+    return (p.get("preview") or {}).get("after")
 
 
 def _years(period: str) -> tuple[int, int]:
@@ -316,6 +327,7 @@ async def form(
         pendingKind=waiting["kind"] if waiting else None,
         pendingAt=waiting["submitted_at"].isoformat() if waiting else None,
         pendingMine=bool(waiting and user is not None and waiting["submitted_by"] == user.id),
+        pendingAfter=_waiting_after(waiting),
         canUndo=allowed and (bool(waiting) or has_history),
         needsApproval=bool(user is not None and not user.approves_own_changes(prof["province_id"])))
 
@@ -658,6 +670,75 @@ async def apply_remove(pool, body: "RemoveIn", user: CurrentUser) -> "RemoveOut"
 
     return RemoveOut(removed=len(targets), figuresDeleted=n_fig,
                      indexEntriesDeleted=n_idx, sharedKept=shared)
+
+
+# ---- remove an official (data-track) dataset (NOTED-20, items 6 and 10) ------
+
+class RemoveOfficialIn(BaseModel):
+    province: str
+    sector: str
+    subsector: Optional[str] = None
+    hazard: str
+    period: str = Field(pattern=r"^\d{4}-\d{4}$")
+
+
+class RemoveOfficialOut(BaseModel):
+    figuresDeleted: int
+    resultsDeleted: int
+    sharedKept: list[str]
+
+
+@router.post("/remove-official", response_model=RemoveOfficialOut)
+async def remove_official(
+    body: RemoveOfficialIn,
+    pool: asyncpg.Pool = Depends(db),
+    user: CurrentUser = Depends(get_current_user),
+) -> RemoveOfficialOut:
+    """Delete an OFFICIAL-track dataset for one profile and period, for every
+    division of the province -- what a re-upload without the rows never did.
+
+    Deleted: the figures of variables no other active profile of the province
+    uses, and this profile's official results for the period, so it leaves the
+    map at once. Variables shared with other profiles (a drought variable, a
+    cattle exposure variable) are kept for them. Super administrator, or the
+    administrator of that province."""
+    y0, y1 = _years(body.period)
+    async with pool.acquire() as conn:
+        prof = await _profile(conn, body.province, body.sector, body.subsector, body.hazard)
+        if not user.approves_own_changes(prof["province_id"]):
+            raise HTTPException(403, "only the super administrator or the administrator of "
+                                     "that province may remove an official dataset")
+        members = await conn.fetch(
+            """SELECT pi.indicator_id, ic.code,
+                      EXISTS (SELECT 1 FROM profile_indicator o
+                                JOIN vulnerability_profile ov ON ov.id = o.profile_id
+                               WHERE o.indicator_id = pi.indicator_id AND ov.is_active
+                                 AND ov.province_id = $2
+                                 AND NOT (ov.sector_id = $3
+                                          AND ov.subsector_id IS NOT DISTINCT FROM $4
+                                          AND ov.hazard_type_id = $5)) AS shared
+                 FROM profile_indicator pi
+                 JOIN indicator_catalog ic ON ic.id = pi.indicator_id
+                WHERE pi.profile_id = $1""",
+            prof["id"], prof["province_id"], prof["sector_id"], prof["subsector_id"],
+            prof["hazard_type_id"])
+        own = [m["indicator_id"] for m in members if not m["shared"]]
+        shared = sorted(m["code"] for m in members if m["shared"])
+        async with conn.transaction():
+            n_fig = 0
+            if own:
+                n_fig = int((await conn.execute(
+                    """DELETE FROM indicator_value v USING ds_division d
+                        WHERE v.ds_division_id = d.id AND d.province_id = $1
+                          AND v.source = 'data'::source_type AND v.indicator_id = ANY($2::bigint[])
+                          AND v.year_start = $3 AND v.year_end = $4""",
+                    prof["province_id"], own, y0, y1)).split()[-1])
+            n_res = int((await conn.execute(
+                """DELETE FROM vulnerability_result
+                    WHERE profile_id = $1 AND source = 'data'::source_type
+                      AND year_start = $2 AND year_end = $3""",
+                prof["id"], y0, y1)).split()[-1])
+    return RemoveOfficialOut(figuresDeleted=n_fig, resultsDeleted=n_res, sharedKept=shared)
 
 
 # ---- undo (client NOTED-17) -------------------------------------------------

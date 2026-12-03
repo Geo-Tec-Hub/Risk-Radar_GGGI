@@ -1,27 +1,100 @@
-<div class="landing">
-  <h1 class="landing__title">Climatica</h1>
-  <p class="landing__subtitle">DS-Division Climate Exposure Assessment — Sri Lanka</p>
+<div class="lp">
+  <!-- Hero -->
+  <section class="lp__hero">
+    <div class="lp__hero-text">
+      <p class="lp__eyebrow">Sri Lanka · Divisional Secretariat level</p>
+      <h1 class="lp__title">Where is climate risk<br />meeting livelihoods?</h1>
+      <p class="lp__lead">
+        Climatica maps how exposed each of Sri Lanka's 340 DS divisions is to drought, flood and landslide, sector
+        by sector — and shows exactly how every score is built. No account needed to explore.
+      </p>
+      <div class="lp__actions">
+        <a class="lp__btn lp__btn--primary" routerLink="/map">Open the map</a>
+        @if (auth.checked() && auth.isAuthenticated()) {
+          <a class="lp__btn lp__btn--ghost" [routerLink]="auth.landingRouteForCurrentUser()">
+            Continue as {{ auth.currentUser()?.full_name }}
+          </a>
+        } @else {
+          <a class="lp__btn lp__btn--ghost" routerLink="/login">Sign in</a>
+        }
+      </div>
+    </div>
+    <div class="lp__hero-art" aria-hidden="true">
+      <div class="lp__mosaic">
+        @for (b of mosaic; track $index) { <span [class]="'lp__cell lp__cell--' + b"></span> }
+      </div>
+      <div class="lp__legend">
+        <span><i class="lp__cell lp__cell--0"></i>Very low</span>
+        <span><i class="lp__cell lp__cell--1"></i>Low</span>
+        <span><i class="lp__cell lp__cell--2"></i>Moderate</span>
+        <span><i class="lp__cell lp__cell--3"></i>High</span>
+      </div>
+    </div>
+  </section>
 
-  <p class="landing__lead">
-    Explore hazard and exposure across every DS division, no account required. Sign in to
-    submit data, set profile weights, or review community input.
-  </p>
-
-  <div class="landing__actions">
-    <a class="landing__cta landing__cta--primary" routerLink="/map">View the map</a>
-
-    @if (auth.checked() && auth.isAuthenticated()) {
-      <a class="landing__cta" [routerLink]="auth.landingRouteForCurrentUser()">
-        Continue as {{ auth.currentUser()?.full_name }}
-      </a>
-    } @else {
-      <a class="landing__cta" routerLink="/login">Sign in</a>
-      <a class="landing__cta" routerLink="/register">Register</a>
+  <!-- Facts -->
+  <section class="lp__facts" aria-label="Coverage">
+    @for (f of facts; track f.label) {
+      <div class="lp__fact"><strong>{{ f.n }}</strong><span>{{ f.label }}</span></div>
     }
-  </div>
+  </section>
 
-  <p class="landing__note">
-    Registration is reviewed by an administrator before an account can enter or change any
-    data. Viewing the map never requires approval.
-  </p>
+  <!-- How a score is made -->
+  <section class="lp__section">
+    <h2>How a score is made</h2>
+    <p class="lp__sub">Three numbers, shown openly for every division.</p>
+    <div class="lp__cards lp__cards--3">
+      @for (s of steps; track s.t; let i = $index) {
+        <article class="lp__card">
+          <span class="lp__num">{{ i + 1 }}</span>
+          <h3>{{ s.t }}</h3>
+          <p>{{ s.d }}</p>
+        </article>
+      }
+    </div>
+    <p class="lp__fine">
+      Scores are relative within a province, and the band limits are fixed, so a division's colour does not change
+      just because data arrives for another one.
+    </p>
+  </section>
+
+  <!-- Tracks -->
+  <section class="lp__section lp__section--tint">
+    <h2>Official data, expert judgement, one final map</h2>
+    <p class="lp__sub">Every change is traceable and reviewed.</p>
+    <div class="lp__cards lp__cards--3">
+      @for (t of tracks; track t.t) {
+        <article class="lp__card">
+          <h3>{{ t.t }}</h3>
+          <p>{{ t.d }}</p>
+        </article>
+      }
+    </div>
+  </section>
+
+  <!-- Who it is for -->
+  <section class="lp__section">
+    <h2>Who it is for</h2>
+    <div class="lp__cards lp__cards--3">
+      @for (a of audiences; track a.t) {
+        <article class="lp__card lp__card--cta">
+          <h3>{{ a.t }}</h3>
+          <p>{{ a.d }}</p>
+          <a class="lp__link" [routerLink]="a.link">{{ a.cta }} →</a>
+        </article>
+      }
+    </div>
+  </section>
+
+  <!-- Closing -->
+  <section class="lp__closing">
+    <h2>Start with your province</h2>
+    <p>Choose a province, a sector and a hazard, then click any division to see how its score was built.</p>
+    <a class="lp__btn lp__btn--primary" routerLink="/map">Open the map</a>
+    <p class="lp__fine lp__fine--light">
+      Registration is reviewed by an administrator before an account can enter or change data. Viewing the map never
+      requires approval. Maps and data are indicative and provided for planning support; see the
+      <a routerLink="/terms">Terms of Use</a>.
+    </p>
+  </section>
 </div>

@@ -394,6 +394,11 @@ export class MapPageComponent implements OnDestroy {
   readonly isGeneralUser = computed(() => !this.auth.hasRole('admin') && !this.auth.hasRole('expert'));
   /** The track actually on screen (differs from the filter only after a fallback). */
   readonly effectiveTrack = signal<VulnerabilityQuery['track']>(undefined);
+  /** NOTED-20: on the Expert track, people who may assess can open 'sector not present' divisions. */
+  readonly canEditAbsent = computed(() => {
+    const t = this.effectiveTrack() ?? this.query().track;
+    return t === 'expert' && (this.auth.hasRole('expert') || this.auth.hasRole('admin') || this.auth.hasRole('province_admin'));
+  });
   readonly fellBack = signal(false);
 
   /** The panel asks for one division; on the national map the API finds the

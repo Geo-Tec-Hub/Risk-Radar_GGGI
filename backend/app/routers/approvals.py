@@ -86,6 +86,24 @@ def _out(r) -> ChangeOut:
         before=prev.get("before"), after=prev.get("after"), hasPreview="preview" in p)
 
 
+async def _tell_submitter(pool, c, decision: str, note: Optional[str]) -> None:
+    """A short e-mail to the person who made the request (NOTED-20, item 2).
+    Never blocks or fails the decision itself."""
+    from app.config import get_settings
+    from app.mailer import notify_in_background, send_mail
+    try:
+        email = await pool.fetchval("SELECT email FROM app_user WHERE id = $1", c["submitted_by"])
+        if not email:
+            return
+        text = ("Your request in Climatica was %s.\n\nRequest: %s\n%s\nSee all your requests: %s/my-requests\n"
+                % (decision, c["summary"],
+                   ("Message from the administrator: %s\n" % note) if note else "",
+                   get_settings().public_url))
+        notify_in_background(send_mail([email], "Climatica: your request was %s" % decision, text))
+    except Exception:  # noqa: BLE001
+        log.exception("could not e-mail the decision on change %s", c["id"])
+
+
 async def _get(conn, change_id: int, admin: Optional[CurrentUser]):
     c = await conn.fetchrow("SELECT * FROM pending_change WHERE id = $1", change_id)
     if c is None:
@@ -157,6 +175,7 @@ async def approve(
                   decision_note = $3, file_body = NULL WHERE id = $1""",
         change_id, admin.id, note)
     log.info("change %s approved by %s: %s", change_id, admin.id, outcome)
+    await _tell_submitter(pool, c, "approved", body.note.strip() if body.note else None)
     return next(x for x in await list_changes("all", admin, pool) if x.id == change_id)
 
 
@@ -171,11 +190,12 @@ async def reject(
         raise HTTPException(422, "say why the change is rejected -- the person who "
                                  "submitted it is entitled to the reason")
     async with pool.acquire() as conn:
-        await _get(conn, change_id, admin)
+        c = await _get(conn, change_id, admin)
         await conn.execute(
             """UPDATE pending_change SET status = 'rejected', decided_by = $2, decided_at = now(),
                       decision_note = $3, file_body = NULL WHERE id = $1""",
             change_id, admin.id, body.note.strip())
+    await _tell_submitter(pool, c, "rejected", body.note.strip())
     return next(x for x in await list_changes("all", admin, pool) if x.id == change_id)
 
 

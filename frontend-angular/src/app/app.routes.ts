@@ -53,6 +53,18 @@ export const routes: Routes = [
     canActivate: [roleGuard('admin', 'data_sharing_admin')],
   },
   {
+    path: 'admin/messages',
+    loadComponent: () => import('./features/admin/admin-messages.component').then((m) => m.AdminMessagesComponent),
+    title: 'Climatica — Messages',
+    canActivate: [roleGuard('admin', 'province_admin')],
+  },
+  {
+    path: 'my-requests',
+    loadComponent: () => import('./features/admin/my-requests.component').then((m) => m.MyRequestsComponent),
+    title: 'Climatica — My requests',
+    canActivate: [roleGuard('expert', 'data_officer', 'community', 'province_admin', 'admin')],
+  },
+  {
     path: 'request-data',
     loadComponent: () => import('./features/legal/request-data.component').then((m) => m.RequestDataComponent),
     title: 'Climatica — Request data',

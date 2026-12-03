@@ -702,6 +702,8 @@ export class ImportPageComponent implements OnInit {
       );
     }
 
+    if (action === 'load' && this.needsReason()) body.append('reason', this.reason().trim());
+
     this.busy.set(true);
     this.report.set(null);
     this.failure.set(null);
@@ -796,6 +798,47 @@ export class ImportPageComponent implements OnInit {
         withCredentials: true,
       })
       .subscribe({ next: (s) => this.staleness.set(s), error: () => this.staleness.set(null) });
+  }
+
+  // ---- reason for an upload that needs approval (NOTED-20, item 11) ----
+  readonly reason = signal('');
+  readonly correctionReason = signal('');
+  readonly needsReason = computed(
+    () => this.auth.isAuthenticated() && !this.auth.hasRole('admin') && !this.auth.hasRole('province_admin'),
+  );
+  readonly reasonMissing = computed(() => this.needsReason() && this.reason().trim().length < 5);
+
+  // ---- remove an official dataset (NOTED-20) ---------------------------
+  readonly confirmDatasetRemove = signal(false);
+  readonly removingDataset = signal(false);
+  readonly removeDatasetMsg = signal<string | null>(null);
+
+  removeDataset(): void {
+    const period = this.period() ?? this.collectionPeriods()[0];
+    if (!this.province() || !this.sector() || !this.hazard() || !period) return;
+    this.removingDataset.set(true);
+    this.removeDatasetMsg.set(null);
+    this.http
+      .post<{ figuresDeleted: number; resultsDeleted: number; sharedKept: string[] }>(
+        `${this.base}/assessments/remove-official`,
+        { province: this.province(), sector: this.sector(), subsector: this.subsector() ?? null, hazard: this.hazard(), period },
+        { withCredentials: true },
+      )
+      .subscribe({
+        next: (r) => {
+          this.removeDatasetMsg.set(
+            `Removed ${r.figuresDeleted} figure(s) and ${r.resultsDeleted} score(s) from the map. ` +
+              (r.sharedKept.length ? `${r.sharedKept.length} shared variable(s) kept for other sectors. ` : '') +
+              'Recompute the province now.');
+          this.removingDataset.set(false);
+          this.confirmDatasetRemove.set(false);
+          this.refreshStaleness();
+        },
+        error: (err) => {
+          this.removeDatasetMsg.set('Not removed: ' + (err?.error?.detail ?? err?.message ?? 'unknown error'));
+          this.removingDataset.set(false);
+        },
+      });
   }
 
   recompute(): void {
@@ -919,7 +962,8 @@ export class ImportPageComponent implements OnInit {
     this.http
       .put<CorrectionReport>(
         `${this.base}/import/batches/${d.id}/values`,
-        { edits: ids.map((k) => ({ id: Number(k), value: edits[Number(k)] })) },
+        { edits: ids.map((k) => ({ id: Number(k), value: edits[Number(k)] })),
+          reason: this.needsReason() ? this.correctionReason().trim() : null },
         { withCredentials: true },
       )
       .subscribe({

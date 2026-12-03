@@ -81,6 +81,7 @@
         [layer]="shownLayer()"
         [provinceName]="mapProvince()"
         [showDivisions]="showDivisions()"
+        [allowNotApplicable]="canEditAbsent()"
         [hazardMap]="hazardMap()"
         (hazardMapChange)="onHazardMapChange($event)"
         (divisionCleared)="onDivisionCleared()"

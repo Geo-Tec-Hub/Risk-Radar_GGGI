@@ -55,7 +55,7 @@ async def submit_change(conn, *, kind: str, province_id: int, user, summary: str
 async def pending_for(conn, prof, division_id: int, source: str) -> Optional[dict]:
     """The waiting change for this division and scope, if any."""
     r = await conn.fetchrow(
-        """SELECT id, kind, submitted_by, submitted_at FROM pending_change
+        """SELECT id, kind, submitted_by, submitted_at, payload FROM pending_change
             WHERE status = 'pending' AND ds_division_id = $1 AND sector_id = $2
               AND subsector_id IS NOT DISTINCT FROM $3 AND hazard_type_id = $4
               AND source = $5

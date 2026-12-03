@@ -117,9 +117,17 @@
       <input type="file" accept=".xlsx" (change)="onFileSelected($event)" />
     </label>
 
+    @if (needsReason()) {
+      <label class="import__field">
+        <span>Reason / description of this upload (required)</span>
+        <textarea rows="2" [ngModel]="reason()" (ngModelChange)="reason.set($event)" name="reason"
+                  placeholder="What is this data and why is it being loaded? The administrator reads this before approving."></textarea>
+      </label>
+    }
+
     <div class="import__actions">
       <button type="button" [disabled]="!canSubmit()" (click)="check()">Check only</button>
-      <button type="button" class="import__primary" [disabled]="!canSubmit()" (click)="load()">
+      <button type="button" class="import__primary" [disabled]="!canSubmit() || reasonMissing()" (click)="load()" [title]="reasonMissing() ? 'Give a reason first' : ''">
         Import
       </button>
     </div>
@@ -234,12 +242,41 @@
           add a value the file did not carry. Press <strong>Import</strong> to write these numbers.
         </p>
         <div class="import__actions">
-          <button type="button" class="import__primary" [disabled]="!canSubmit()" (click)="load()">
+          <button type="button" class="import__primary" [disabled]="!canSubmit() || reasonMissing()" (click)="load()">
             Import these {{ previewRows().length }} values
           </button>
         </div>
       </section>
     }
+  }
+
+  @if (auth.hasRole('admin') || auth.hasRole('province_admin')) {
+    <section class="recompute">
+      <h3 class="import__subtitle">Remove an official dataset</h3>
+      <p class="import__muted">
+        Removes the official-track figures of the sector, hazard and period chosen above for every division of
+        the province (a re-upload without the rows does not do this). Figures shared with other sectors are kept.
+        Recompute the province and the national index afterwards.
+      </p>
+      <div class="recompute__actions">
+        <label class="import__field import__field--inline">
+          <span>Period</span>
+          <select [ngModel]="period() ?? collectionPeriods()[0]" name="rmPeriod" (ngModelChange)="period.set($event)">
+            @for (p of collectionPeriods(); track p) { <option [ngValue]="p">{{ p }}</option> }
+          </select>
+        </label>
+        @if (!confirmDatasetRemove()) {
+          <button type="button" [disabled]="!province() || !sector() || !hazard()" (click)="confirmDatasetRemove.set(true)">
+            Remove this dataset…
+          </button>
+        } @else {
+          <span class="import__muted">Remove {{ nameOf().sector }} / {{ nameOf().hazard }}, {{ period() ?? collectionPeriods()[0] }}, {{ nameOf().province }}?</span>
+          <button type="button" [disabled]="removingDataset()" (click)="removeDataset()">{{ removingDataset() ? 'Removing…' : 'Yes, remove' }}</button>
+          <button type="button" (click)="confirmDatasetRemove.set(false)">Cancel</button>
+        }
+      </div>
+      @if (removeDatasetMsg(); as m) { <p class="recompute__done">{{ m }}</p> }
+    </section>
   }
 
   <!-- The map reads computed results, not values, so an import changes nothing
@@ -448,9 +485,13 @@
 
                   @if (editing()) {
                     <div class="import__detailhead">
+                      @if (needsReason()) {
+                        <input type="text" placeholder="Reason for the correction (required)" [ngModel]="correctionReason()"
+                               (ngModelChange)="correctionReason.set($event)" name="correctionReason" style="min-width:18rem" />
+                      }
                       <button
                         type="button"
-                        [disabled]="valueEditCount() === 0 || saving()"
+                        [disabled]="valueEditCount() === 0 || saving() || (needsReason() && correctionReason().trim().length < 5)"
                         (click)="saveCorrections()"
                       >
                         {{ saving() ? 'Saving…' : 'Save ' + valueEditCount() + ' correction(s)' }}

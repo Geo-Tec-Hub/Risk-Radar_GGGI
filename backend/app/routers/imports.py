@@ -266,6 +266,7 @@ class CorrectionIn(BaseModel):
 
 class CorrectionBody(BaseModel):
     edits: list[CorrectionIn]
+    reason: Optional[str] = None   # NOTED-20: required when the change needs approval
 
 
 class CorrectionReport(BaseModel):
@@ -598,12 +599,18 @@ async def load(
     subsector: Optional[str] = Form(None),
     hazard: Optional[str] = Form(None),
     edits: Optional[str] = Form(None),
+    reason: Optional[str] = Form(None),
     pool: asyncpg.Pool = Depends(db),
     user: CurrentUser = Depends(get_current_user),
 ) -> ImportReport:
     scope = _scope(province, sector, subsector, hazard)
     if user.approves_own_changes(user.province_id):
         return await _run(pool, file, user, scope, dry_run=False, edits=_parse_edits(edits))
+    # NOTED-20: a data officer says why this upload is made; the administrator
+    # reads it with the approval request.
+    if not reason or len(reason.strip()) < 5:
+        raise HTTPException(422, "give a reason or short description for this upload -- the "
+                                 "administrator reads it before approving")
     # A data-entry user's load is checked now and applied when the provincial
     # administrator approves it (NOTED-17). The check is the same dry run the
     # Check button does, so an upload that cannot load is refused at once.
@@ -622,7 +629,8 @@ async def load(
             conn, kind="import_load", province_id=user.province_id, user=user,
             summary="Official data import: %s (%s, %d values)" % (
                 file.filename, report.profileCode or "climate data", report.valuesRead),
-            payload={"scope": list(scope) if scope else None, "edits": edits},
+            payload={"scope": list(scope) if scope else None, "edits": edits,
+                     "note": reason.strip()},
             file_name=file.filename, file_body=body)
     return report.model_copy(update={
         "dryRun": False, "awaitingApproval": True, "pendingId": pid, "rows": [],
@@ -914,10 +922,14 @@ async def correct_values(
         if not user.approves_own_changes(b["province_id"]):
             if not await _may_edit(conn, user, b):
                 raise HTTPException(403, "you are not authorised to change values in this import.")
+            if not body.reason or len(body.reason.strip()) < 5:
+                raise HTTPException(422, "give a reason for this correction -- the administrator "
+                                         "reads it before approving")
             pid = await submit_change(
                 conn, kind="batch_values", province_id=b["province_id"], user=user,
                 summary="Correct %d value(s) in import %s" % (len(body.edits), b["filename"]),
-                payload={"batch_id": batch_id, "edits": [e.model_dump() for e in body.edits]})
+                payload={"batch_id": batch_id, "edits": [e.model_dump() for e in body.edits],
+                         "note": body.reason.strip()})
             return CorrectionReport(updated=0, province=b["province"], recomputeNeeded=False,
                                     awaitingApproval=True, pendingId=pid)
     return await apply_correction(pool, batch_id, body, user)
