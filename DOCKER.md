@@ -58,7 +58,8 @@ Runs the same containers on `geoinfobox.ddns.net` (Ubuntu, shared with the LMS
 sites), under user `riskradar` in `/srv/riskradar`:
 
 - `app/` -- a git checkout of `master`. **Deploy-only; never edit it there.**
-- `riskradar.env` -- the database password (not in git).
+- `riskradar.env` -- the database password, plus `BREVO_API_KEY` and `MAIL_FROM`
+  for e-mail (not in git). No key = e-mail is only logged, never sent.
 - `backups/` -- a database dump taken before every update (newest 30 kept).
 - `docker-compose.prod.yml` adds the server differences: database on
   `127.0.0.1:5434` and website on `127.0.0.1:8180` (never public), secure cookie. Host nginx
