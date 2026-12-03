@@ -70,7 +70,9 @@ export const PROVINCE_OPTIONS: readonly ProvinceOption[] = [
   { id: 9, code: 'WES', name: 'Western' },
 ];
 
-export type Track = 'data' | 'expert' | 'community';
+/** 'final' exists only on the national index: expert where a division has an
+ * expert score, otherwise the official one (NOTED-20). */
+export type Track = 'data' | 'expert' | 'community' | 'final';
 
 export const TRACKS: readonly Track[] = ['data', 'expert', 'community'];
 

@@ -139,7 +139,7 @@
       }
     }
 
-    @if (!loading()) {
+    @if (!loading() && query().indexScope !== 'national') {
       <app-assessment-form [dsCode]="d.ds_code" [query]="query()" (saved)="onAssessmentSaved($event)" />
     }
   </div>

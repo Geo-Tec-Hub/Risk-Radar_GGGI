@@ -33,7 +33,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.deps import CurrentUser, db, get_current_user, require_admin
-from app.engine.national import (NationalRefusal, clear_national, compute_national,
+from app.engine.national import (BASES, NationalRefusal, clear_national, compute_national,
                                  national_scopes)
 from app.engine.track import recompute_track_province
 from app.engine.vulnerability import Refusal, compute_profile, store
@@ -105,12 +105,18 @@ async def run_national(conn, y0: int, y1: int, province_id: Optional[int] = None
                   if (s["sector_id"], s["subsector_id"], s["hazard_type_id"]) in mine]
     out = []
     for sc in scopes:
-        r = await compute_national(conn, sc, y0, y1)
-        if isinstance(r, NationalRefusal):
-            await clear_national(conn, sc, y0, y1)
-            out.append(NationalOutcome(scope=r.scope, ok=False, refusal=str(r)))
-        else:
-            out.append(NationalOutcome(scope=r.scope, ok=True, rows=r.rows))
+        for basis in BASES:
+            r = await compute_national(conn, sc, y0, y1, basis)
+            if isinstance(r, NationalRefusal):
+                await clear_national(conn, sc, y0, y1, basis)
+                # "no expert scores yet" is the normal state of most scopes: it
+                # clears the expert national map but is not worth reporting.
+                if basis == "expert":
+                    continue
+                out.append(NationalOutcome(scope="%s [%s]" % (r.scope, basis), ok=False,
+                                           refusal=str(r)))
+            else:
+                out.append(NationalOutcome(scope="%s [%s]" % (r.scope, basis), ok=True, rows=r.rows))
     return out
 
 

@@ -86,19 +86,29 @@ def _scope_name(sc: dict) -> str:
                           sc["hazard"])
 
 
-async def compute_national(conn, sc: dict, year_start: int, year_end: int
-                           ) -> NationalResult | NationalRefusal:
-    """National index from the FINAL output (client NOTED-19, item 5).
+BASES = ("data", "expert", "final")      # Official, Expert, Final national maps
+_BASE_LABEL = {"data": "Official", "expert": "Expert", "final": "Final"}
 
-    For each province with a profile for the scope, the FINAL provincial map is
-    used -- the expert track where it has scores, otherwise the official track
-    (the same rule as the map and the exports). Each division's H and E are
-    taken from it as they are, and H x E is min-max rescaled across every scored
-    division in the country. Variables are NOT re-scaled nationally: experts
-    largely entered H and E directly, so there are no figures to rescale; H and
-    E therefore stay as each province scaled them, and only the final product
-    is put on one national scale. method.track_by_province records the source.
-    """
+
+async def compute_national(conn, sc: dict, year_start: int, year_end: int,
+                           basis: str = "final") -> NationalResult | NationalRefusal:
+    """National index for one scope, on one basis (client NOTED-19 item 5 and
+    NOTED-20: official, expert and final national maps).
+
+    Each province's PROVINCIAL results are the input; each division's H and E are
+    taken as they are and H x E is min-max rescaled across every scored division
+    in the country. Variables are NOT re-scaled nationally: experts largely
+    entered H and E directly, so there are no figures to rescale.
+
+      data    the official track. Every province with a profile must have an
+              official map, otherwise the scope is refused.
+      expert  the expert track. Divisions without an expert score are simply not
+              on this map; refused only if nobody has any.
+      final   per division: the expert score where there is one, otherwise the
+              official one. Refused if a province has neither anywhere.
+
+    Stored with source = basis ('final' is its own value of source_type) and
+    method.track per division, so the panel can explain a final score."""
     name = _scope_name(sc)
     profiles = await conn.fetch(
         """
@@ -112,66 +122,80 @@ async def compute_national(conn, sc: dict, year_start: int, year_end: int
     if not profiles:
         return NationalRefusal(name, "no active profile")
 
-    rows: list[tuple] = []          # (profile, division id, h, e, product, absent)
+    async def provincial(pid: int, track: str):
+        return await conn.fetch(
+            """SELECT ds_division_id, hazard_index, exposure_index, method
+                 FROM vulnerability_result
+                WHERE profile_id = $1 AND source = $2::source_type
+                  AND index_scope = 'provincial'
+                  AND year_start = $3 AND year_end = $4""",
+            pid, track, year_start, year_end)
+
+    rows: list[tuple] = []          # (profile, division id, h, e, product, absent, track)
     used: dict[str, str] = {}
     missing: list[str] = []
     for p in profiles:
-        got = None
-        for track in ("expert", "data"):
-            got = await conn.fetch(
-                """SELECT ds_division_id, hazard_index, exposure_index, method
-                     FROM vulnerability_result
-                    WHERE profile_id = $1 AND source = $2::source_type
-                      AND index_scope = 'provincial'
-                      AND year_start = $3 AND year_end = $4""",
-                p["id"], track, year_start, year_end)
-            if got:
-                used[p["province"]] = "Expert" if track == "expert" else "Official"
-                break
-        if not got:
+        by_div: dict[int, tuple] = {}
+        if basis in ("expert", "final"):
+            for r in await provincial(p["id"], "expert"):
+                by_div[r["ds_division_id"]] = (r, "expert")
+        if basis in ("data", "final"):
+            for r in await provincial(p["id"], "data"):
+                by_div.setdefault(r["ds_division_id"], (r, "data"))
+        if not by_div:
             missing.append(p["province"])
             continue
-        for r in got:
+        tracks = {t for _, t in by_div.values()}
+        used[p["province"]] = " + ".join(_BASE_LABEL[t] for t in ("expert", "data") if t in tracks)
+        for d, (r, t) in by_div.items():
             m = r["method"]
             m = json.loads(m) if isinstance(m, str) else (m or {})
             h, e = float(r["hazard_index"]), float(r["exposure_index"])
-            rows.append((p, r["ds_division_id"], h, e, h * e, bool(m.get("sector_absent"))))
-    if missing:
+            rows.append((p, d, h, e, h * e, bool(m.get("sector_absent")), t))
+    if basis == "data" and missing:
+        return NationalRefusal(name, "no official map yet for", missing)
+    if basis == "final" and missing:
         return NationalRefusal(name, "no final (expert or official) map yet for", missing)
+    if not rows:
+        return NationalRefusal(name, "no expert scores yet")
 
     keys = list(range(len(rows)))
     lo, hi = product_bounds({k: rows[k][4] for k in keys}, {k: rows[k][5] for k in keys})
     method_base = {
-        "model": "final provincial H and E (expert where available, else official); "
-                 "H x E min-max rescaled across every scored division nationally",
+        "model": "provincial H and E (%s); H x E min-max rescaled across every scored "
+                 "division nationally" % _BASE_LABEL[basis].lower(),
         "scope": "national",
+        "basis": basis,
         "period": "%d-%d" % (year_start, year_end),
         "track_by_province": used,
     }
     out = [(d, p["id"], p["hazard_type_id"], p["sector_id"], p["subsector_id"],
             year_start, year_end, e, h, min(1.0, max(0.0, _rescale(prod, lo, hi))),
-            json.dumps({**method_base, "sector_absent": absent}), lo, hi)
-           for (p, d, h, e, prod, absent) in rows]
+            json.dumps({**method_base, "sector_absent": absent, "track": t}), lo, hi, basis)
+           for (p, d, h, e, prod, absent, t) in rows]
     async with conn.transaction():
         await conn.execute(
             """DELETE FROM vulnerability_result
                 WHERE profile_id = ANY($1::bigint[]) AND index_scope = 'national'
+                  AND source = $4::source_type
                   AND year_start IS NOT DISTINCT FROM $2 AND year_end IS NOT DISTINCT FROM $3""",
-            [p["id"] for p in profiles], year_start, year_end)
+            [p["id"] for p in profiles], year_start, year_end, basis)
         await conn.executemany(
             """
             INSERT INTO vulnerability_result
                 (ds_division_id, profile_id, hazard_type_id, sector_id, subsector_id,
                  source, year_start, year_end, exposure_index, hazard_index,
                  vulnerability_index, method, index_scope, bound_min, bound_max)
-            VALUES ($1, $2, $3, $4, $5, 'data', $6, $7, $8, $9, $10, $11::jsonb,
+            VALUES ($1, $2, $3, $4, $5, $14::source_type, $6, $7, $8, $9, $10, $11::jsonb,
                     'national', $12, $13)
             """, out)
     return NationalResult(name, len(out), len(profiles), 0, lo, hi)
 
 
-async def clear_national(conn, sc: dict, year_start: int, year_end: int) -> None:
-    """A refused scope must not keep a stale national map from an earlier run."""
+async def clear_national(conn, sc: dict, year_start: int, year_end: int,
+                         basis: Optional[str] = None) -> None:
+    """A refused scope must not keep a stale national map from an earlier run
+    (one basis, or all three when none is given)."""
     await conn.execute(
         """DELETE FROM vulnerability_result vr
              USING vulnerability_profile vp
@@ -179,5 +203,6 @@ async def clear_national(conn, sc: dict, year_start: int, year_end: int) -> None
               AND vp.sector_id = $1 AND vp.subsector_id IS NOT DISTINCT FROM $2
               AND vp.hazard_type_id = $3
               AND vr.year_start IS NOT DISTINCT FROM $4
-              AND vr.year_end IS NOT DISTINCT FROM $5""",
-        sc["sector_id"], sc["subsector_id"], sc["hazard_type_id"], year_start, year_end)
+              AND vr.year_end IS NOT DISTINCT FROM $5
+              AND ($6::text IS NULL OR vr.source::text = $6)""",
+        sc["sector_id"], sc["subsector_id"], sc["hazard_type_id"], year_start, year_end, basis)

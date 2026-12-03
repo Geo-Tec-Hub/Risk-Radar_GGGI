@@ -134,8 +134,11 @@ export class FilterBarComponent implements OnInit {
    *                  (map-page.component.ts). The community track is admin-only.
    */
   readonly isAdmin = computed(() => this.auth.hasRole('admin'));
-  readonly trackOptions = computed<readonly string[]>(() =>
-    this.isAdmin() ? this.tracks : ['expert', 'data']);
+  readonly trackOptions = computed<readonly string[]>(() => {
+    // National maps: Final (expert where available, else official), Official, Expert (NOTED-20).
+    if (this.indexScope() === 'national') return this.showTrack() ? ['final', 'data', 'expert'] : ['final'];
+    return this.isAdmin() ? this.tracks : ['expert', 'data'];
+  });
   /** Track is shown to admins, experts and official data users only (NOTED-17);
    * a normal user simply gets the final map (expert where it exists). */
   readonly showTrack = computed(() =>
@@ -163,15 +166,15 @@ export class FilterBarComponent implements OnInit {
   readonly nationalScopeNote =
     'Provincial: scaled within the province (the published score). National: every variable and the ' +
     'final score scaled across the whole country, so divisions in different provinces can be compared. ' +
-    'The national map shows all provinces and is computed for the official track only.';
+    'The national map shows all provinces: Final (expert where available, otherwise official), Official or Expert.';
 
-  /** National is official-track only (engine/national.py), so choosing it
-   * switches the track to Official rather than answering with an error. */
+  /** National maps are Final, Official or Expert (engine/national.py); the
+   * national map opens on Final, and leaving it returns to a provincial track. */
   onScopeChange(scope: IndexScope): void {
     this.indexScope.set(scope);
-    if (scope === 'national' && this.track() !== 'data') this.track.set('data');
+    if (scope === 'national') this.track.set('final');
     // A normal user goes back to the final (expert-first) map on provincial.
-    if (scope === 'provincial' && !this.showTrack()) this.track.set('expert');
+    else if (this.track() === 'final' || !this.showTrack()) this.track.set('expert');
     this.onFieldChange();
   }
 
@@ -261,9 +264,9 @@ export class FilterBarComponent implements OnInit {
   /** Plain label for the track codes the API uses (FR-5.13). */
   trackLabel(t: string): string {
     if (!this.isAdmin() && !this.auth.hasRole('expert')) {
-      return t === 'data' ? 'Official' : 'Expert (final map)';
+      return t === 'data' ? 'Official' : t === 'final' ? 'Final' : 'Expert (final map)';
     }
-    return t === 'data' ? 'Official' : t === 'expert' ? 'Expert' : 'Community';
+    return t === 'data' ? 'Official' : t === 'expert' ? 'Expert' : t === 'final' ? 'Final' : 'Community';
   }
 
   onProvinceChange(code: string): void {

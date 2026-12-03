@@ -319,7 +319,7 @@
     }
     @if (nationalReport(); as nr) {
       <p class="recompute__done">
-        National index: {{ nr.computed }} sector/hazard map(s) computed, {{ nr.refused }} not yet possible ({{ nr.period }}).
+        National index: {{ nr.computed }} national map(s) computed (Final, Official and Expert where they exist), {{ nr.refused }} not yet possible ({{ nr.period }}).
       </p>
       @if (nr.refused) {
         <details class="import__warnings">

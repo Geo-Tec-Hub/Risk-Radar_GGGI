@@ -71,7 +71,7 @@ export class DivisionPanelComponent {
 
   /** Plain label for the track codes the API uses (FR-5.13, FR-5.10). */
   trackLabel(track: string): string {
-    return track === 'data' ? 'Official' : track === 'expert' ? 'Expert' : 'Community';
+    return track === 'data' ? 'Official' : track === 'expert' ? 'Expert' : track === 'final' ? 'Final' : 'Community';
   }
 
   private loadComposition(dsCode: string, query: VulnerabilityQuery, quiet = false): void {

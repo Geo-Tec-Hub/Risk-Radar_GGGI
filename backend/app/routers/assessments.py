@@ -625,6 +625,7 @@ async def apply_remove(pool, body: "RemoveIn", user: CurrentUser) -> "RemoveOut"
             had = {r["ds_division_id"] for r in await conn.fetch(
                 """SELECT ds_division_id FROM vulnerability_result
                     WHERE profile_id = $1 AND source = $2::source_type
+                      AND index_scope = 'provincial'
                       AND ds_division_id = ANY($3::bigint[])
                       AND year_start = $4 AND year_end = $5
                    UNION
@@ -736,6 +737,7 @@ async def remove_official(
             n_res = int((await conn.execute(
                 """DELETE FROM vulnerability_result
                     WHERE profile_id = $1 AND source = 'data'::source_type
+                      AND index_scope = 'provincial'
                       AND year_start = $2 AND year_end = $3""",
                 prof["id"], y0, y1)).split()[-1])
     return RemoveOfficialOut(figuresDeleted=n_fig, resultsDeleted=n_res, sharedKept=shared)

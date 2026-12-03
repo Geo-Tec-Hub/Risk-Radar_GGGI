@@ -1,8 +1,15 @@
 -- schema_noted20_messages_addendum.sql
 -- Added 2026-12-03 (client request NOTED-20, item 12).
--- Messages from a provincial administrator to the super administrator, and the
+-- (1) Messages from a provincial administrator to the super administrator, and the
 -- super administrator's reply. Model handling stays with the super administrator.
 BEGIN;
+
+-- NOTED-20: the FINAL national map (expert score where a division has one,
+-- otherwise the official score) is stored beside the official ('data') and
+-- expert national maps, so it needs a source value of its own. It is used only
+-- for index_scope = 'national' rows.
+ALTER TYPE source_type ADD VALUE IF NOT EXISTS 'final';
+
 CREATE TABLE IF NOT EXISTS admin_message (
     id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     from_user_id BIGINT NOT NULL REFERENCES app_user(id) ON DELETE CASCADE,
