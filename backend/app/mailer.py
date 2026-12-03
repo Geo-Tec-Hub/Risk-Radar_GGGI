@@ -1,8 +1,10 @@
-"""E-mail through Resend (client NOTED-19, items 6 and 7).
+"""E-mail through Brevo (client NOTED-19, items 6 and 7; Resend replaced by
+Brevo 3 Dec 2026).
 
-Uses Resend's HTTP API (https://api.resend.com/emails) with only the standard
-library, so no new package is needed. With RESEND_API_KEY unset, nothing is
-sent and the message is logged instead -- the portal works the same either way.
+Uses Brevo's transactional HTTP API (https://api.brevo.com/v3/smtp/email) with
+only the standard library, so no new package is needed. With BREVO_API_KEY
+unset, nothing is sent and the message is logged instead -- the portal works
+the same either way.
 Sending never breaks the action that triggered it: a failed e-mail is logged
 and reported, never raised into the save or approval itself.
 """
@@ -15,6 +17,7 @@ import json
 import logging
 import urllib.error
 import urllib.request
+from email.utils import parseaddr
 from typing import Optional
 
 from app.config import get_settings
@@ -24,9 +27,10 @@ log = logging.getLogger(__name__)
 
 def _post(payload: dict, key: str) -> tuple[bool, str]:
     req = urllib.request.Request(
-        "https://api.resend.com/emails", data=json.dumps(payload).encode(),
-        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json",
-                 "User-Agent": "Climatica/1.0"}, method="POST")
+        "https://api.brevo.com/v3/smtp/email", data=json.dumps(payload).encode(),
+        headers={"api-key": key, "Content-Type": "application/json",
+                 "Accept": "application/json", "User-Agent": "Climatica/1.0"},
+        method="POST")
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
             return True, r.read().decode()[:200]
@@ -43,14 +47,22 @@ async def send_mail(to: list[str], subject: str, text: str,
     if not to:
         return False, "no recipient"
     s = get_settings()
-    if not s.resend_api_key:
-        log.info("e-mail not sent (RESEND_API_KEY not set): to=%s subject=%s", to, subject)
-        return False, "e-mail is not configured on the server (RESEND_API_KEY)"
-    payload = {"from": s.mail_from, "to": to, "subject": subject, "text": text}
+    if not s.brevo_api_key:
+        log.info("e-mail not sent (BREVO_API_KEY not set): to=%s subject=%s", to, subject)
+        return False, "e-mail is not configured on the server (BREVO_API_KEY)"
+    # MAIL_FROM is "Name <address>"; Brevo wants the two apart.
+    name, address = parseaddr(s.mail_from)
+    if "@" not in address:
+        return False, "MAIL_FROM is not a valid address: %r" % s.mail_from
+    sender = {"email": address}
+    if name:
+        sender["name"] = name
+    payload = {"sender": sender, "to": [{"email": t} for t in to],
+               "subject": subject, "textContent": text}
     if attachment:
-        payload["attachments"] = [{"filename": attachment[0],
-                                   "content": base64.b64encode(attachment[1]).decode()}]
-    ok, detail = await asyncio.to_thread(_post, payload, s.resend_api_key)
+        payload["attachment"] = [{"name": attachment[0],
+                                  "content": base64.b64encode(attachment[1]).decode()}]
+    ok, detail = await asyncio.to_thread(_post, payload, s.brevo_api_key)
     (log.info if ok else log.warning)("e-mail %s to %s: %s (%s)",
                                       "sent" if ok else "FAILED", to, subject, detail)
     return ok, detail
