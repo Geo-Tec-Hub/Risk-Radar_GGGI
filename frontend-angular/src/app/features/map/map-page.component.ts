@@ -174,6 +174,15 @@ export class MapPageComponent implements OnDestroy {
       this.download('one', { province: q.province, period: q.period, hazard: hz, layers: 'hazard' });
       return;
     }
+    if (this.isNational()) {
+      // NOTED-22/23 item 6: the national map on screen, whole country, one page.
+      this.download('one', {
+        province: 'ALL', indexScope: 'national', period: q.period,
+        track: this.effectiveTrack() ?? q.track,
+        sector: q.sector, subsector: q.subsector, hazard: q.hazard, layers: 'vulnerability',
+      });
+      return;
+    }
     this.download('one', {
       province: q.province, period: q.period, track: this.effectiveTrack() ?? q.track,
       sector: q.sector, subsector: q.subsector, hazard: q.hazard,

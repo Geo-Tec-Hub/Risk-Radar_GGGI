@@ -80,16 +80,23 @@ class PageSpec:
     profile_line: str
     province: str
     states: dict[str, tuple[str, Optional[float]]] = field(default_factory=dict)
+    # "national": the whole-country map (NOTED-22/23 item 6) -- every division
+    # of Sri Lanka, no division names, and the national-index legend note.
+    scope: str = "provincial"
 
 
-async def load_divisions(conn, province_id: int) -> list[Division]:
+async def load_divisions(conn, province_id: Optional[int]) -> list[Division]:
+    """One province's divisions, or every division (province_id None) for the
+    national map -- simplified harder there, since a whole-country page draws
+    each division at a fraction of the size."""
     rows = await conn.fetch(
         """
         SELECT code, name,
-               ST_AsGeoJSON(ST_SimplifyPreserveTopology(geom, 0.0004), 6) AS g,
+               ST_AsGeoJSON(ST_SimplifyPreserveTopology(
+                   geom, CASE WHEN $1::bigint IS NULL THEN 0.002 ELSE 0.0004 END), 6) AS g,
                ST_X(ST_PointOnSurface(geom)) AS lx, ST_Y(ST_PointOnSurface(geom)) AS ly
           FROM ds_division
-         WHERE province_id = $1 AND geom IS NOT NULL
+         WHERE ($1::bigint IS NULL OR province_id = $1) AND geom IS NOT NULL
          ORDER BY code
         """, province_id)
     out = []
@@ -198,6 +205,8 @@ def _draw_map(c, proj: _Projector, divisions: list[Division], spec: PageSpec):
             _pattern(c, _path(c, proj, d), fill_kind, (x0, y0, x1 - x0, y1 - y0))
         c.drawPath(_path(c, proj, d), stroke=1, fill=0)
         c.setDash()
+    if spec.scope == "national":
+        return  # every division of the country: names would be illegible
     # Division names, small, on the point-on-surface so each sits inside its own shape.
     c.setFont("Helvetica", 4.6)
     c.setFillColor(INK)
@@ -284,6 +293,8 @@ def _legend(c, spec: PageSpec):
     c.setFont("Helvetica", 7)
     c.setFillColor(MUTED)
     note = LEGEND_TEXT[spec.layer]
+    if spec.scope == "national":
+        note = note.replace("within the province", "across the country")
     if spec.layer != "hazard":
         note += " Band thresholds are fixed, not derived from the data."
     for line in _wrap(note, 50):
@@ -349,10 +360,15 @@ def _legend(c, spec: PageSpec):
     y -= 8
     c.setFillColor(MUTED)
     c.setFont("Helvetica", 7)
-    for line in _wrap("Provincial index: every value is normalised within %s Province "
-                      "and must not be compared across provinces. 0.00 is the lowest "
-                      "in this province, not an absence of %s." % (spec.province,
-                                                                  TITLES[spec.layer].lower()), 50):
+    note = ("National index: the present exposure is rescaled across every assessed DS "
+            "division in Sri Lanka, so it can be compared across provinces. Hatched "
+            "divisions are not assessed; dotted ones are not applicable."
+            if spec.scope == "national" else
+            "Provincial index: every value is normalised within %s Province "
+            "and must not be compared across provinces. 0.00 is the lowest "
+            "in this province, not an absence of %s." % (spec.province,
+                                                       TITLES[spec.layer].lower()))
+    for line in _wrap(note, 50):
         c.drawString(x, y, line)
         y -= 9
 

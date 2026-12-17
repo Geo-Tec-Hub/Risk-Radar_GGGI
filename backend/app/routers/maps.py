@@ -46,6 +46,7 @@ async def maps_pdf(
     sector: Optional[str] = None,
     subsector: Optional[str] = None,
     hazard: Optional[str] = None,
+    indexScope: str = Query("provincial", pattern="^(provincial|national)$"),
     pool: asyncpg.Pool = Depends(db),
 ) -> Response:
     try:
@@ -60,6 +61,8 @@ async def maps_pdf(
     if bad or not wanted:
         raise HTTPException(400, "layers must be a comma list of: %s" % ", ".join(LAYERS))
     single = bool(sector and hazard)
+    if indexScope == "national":
+        return await _national_pdf(pool, period, track, wanted, sector, subsector, hazard)
 
     async with pool.acquire() as conn:
         prov = await conn.fetchrow("SELECT id, code, name FROM province WHERE code = $1",
@@ -199,5 +202,56 @@ async def maps_pdf(
         name = "Climatica_%s_%s_%s.pdf" % (p["code"], "-".join(wanted), period)
     else:
         name = "Climatica_%s_all-maps_%s_%s.pdf" % (prov["name"].replace(" ", ""), track, period)
+    return Response(content=body, media_type="application/pdf",
+                    headers={"Content-Disposition": 'attachment; filename="%s"' % name})
+
+
+async def _national_pdf(pool, period: str, track: str, wanted: list[str],
+                        sector: Optional[str], subsector: Optional[str],
+                        hazard: Optional[str]) -> Response:
+    """The national map on screen as one page (client NOTED-22/23 item 6).
+
+    One profile scope, the whole country, from the SAME function the national
+    map calls (routers/vulnerability.results), so a withheld scope is refused
+    here too and labelled provinces print as not assessed / not applicable."""
+    from app.maps.pdf import PageSpec, load_divisions, render, TRACK_LABEL
+    if not (sector and hazard):
+        raise HTTPException(400, "the national map PDF is one sector and hazard: "
+                                 "give sector and hazard")
+    if track == "community":
+        raise HTTPException(400, "there is no national map for the community track")
+    layers = [l for l in wanted if l != "hazard"] or ["vulnerability"]
+    units = await vulnerability_results(
+        province="ALL", sector=sector, hazard=hazard, period=period, subsector=subsector,
+        indexScope="national", track=track, pool=pool)
+    async with pool.acquire() as conn:
+        names = await conn.fetchrow(
+            """SELECT s.name AS sector, ss.name AS subsector, h.name AS hazard
+                 FROM sector s LEFT JOIN subsector ss ON ss.sector_id = s.id AND ss.code = $2
+                 JOIN hazard_type h ON h.code = $3 WHERE s.code = $1""",
+            sector.upper(), subsector.upper() if subsector else None, hazard.lower())
+        divisions = await load_divisions(conn, None)
+    what = _label(names["sector"], names["subsector"]) if names else sector
+    hz = names["hazard"] if names else hazard
+    pages = []
+    for layer in layers:
+        spec = PageSpec(
+            layer=layer,
+            title="%s - %s - %s (national)" % (TITLES[layer], what, hz),
+            subtitle="Sri Lanka  |  %s  |  %s national map" % (period, TRACK_LABEL.get(track, track)),
+            profile_line="National index: %s of each DS division, rescaled across the country"
+                         % TITLES[layer].lower(),
+            province="Sri Lanka", scope="national")
+        # Every division of the country is on the page, so the coverage count is
+        # out of all of them: a province with no profile counts as not assessed.
+        spec.states = {d.code: ("unassessed", None) for d in divisions}
+        for u in units:
+            spec.states[u.dsCode] = layer_value(u.state, u.value, u.hazardIndex,
+                                                u.exposureIndex, layer)
+        pages.append(spec)
+    body = render(pages, divisions)
+    name = "Climatica_national_%s%s_%s_%s_%s.pdf" % (
+        sector.upper(), ("-" + subsector.upper()) if subsector else "", hazard.lower(),
+        track, period)
     return Response(content=body, media_type="application/pdf",
                     headers={"Content-Disposition": 'attachment; filename="%s"' % name})
