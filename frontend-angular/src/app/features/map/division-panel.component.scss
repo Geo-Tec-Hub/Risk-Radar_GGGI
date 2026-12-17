@@ -99,3 +99,27 @@
   font-size: 0.6875rem;
   color: #868e96;
 }
+
+/* National H x E override box (NOTED-22/23 item 4). */
+.panel__override {
+  margin-top: 0.75rem;
+  display: grid;
+  gap: 0.4rem;
+
+  label {
+    display: grid;
+    gap: 0.15rem;
+    font-size: 0.85rem;
+  }
+
+  input {
+    padding: 0.3rem 0.4rem;
+    font: inherit;
+  }
+}
+
+.panel__override-actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}

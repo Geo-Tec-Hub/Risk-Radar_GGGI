@@ -1,5 +1,6 @@
 import { Component, effect, inject, input, output, signal } from '@angular/core';
 import { DatePipe, DecimalPipe } from '@angular/common';
+import { FormsModule } from '@angular/forms';
 import { Subscription } from 'rxjs';
 
 import { ApiClientService } from '../../core/services/api-client.service';
@@ -21,7 +22,7 @@ import { AssessmentFormComponent } from './assessment-form.component';
 @Component({
   selector: 'app-division-panel',
   standalone: true,
-  imports: [DatePipe, DecimalPipe, AssessmentFormComponent],
+  imports: [DatePipe, DecimalPipe, FormsModule, AssessmentFormComponent],
   templateUrl: './division-panel.component.html',
   styleUrl: './division-panel.component.scss',
 })
@@ -60,6 +61,65 @@ export class DivisionPanelComponent {
     const division = this.division();
     if (division) this.loadComposition(division.ds_code, this.query(), true);
     this.assessmentSaved.emit(result);
+  }
+
+  // ---- National H x E override (NOTED-22/23 item 4), super administrator ----
+  /** Fired after the national H x E is set or removed, so the map re-reads. */
+  readonly nationalChanged = output<void>();
+  readonly overrideBusy = signal(false);
+  readonly overrideMsg = signal<string | null>(null);
+  overrideValue: number | null = null;
+  overrideNote = '';
+
+  /** The override box: national scope, Expert or Final map, scored division, admin. */
+  canOverride(c: VulnerabilityComposition): boolean {
+    const q = this.query();
+    return this.auth.hasRole('admin') && q.indexScope === 'national' &&
+      (q.track === 'final' || q.track === 'expert') && c.rawIndex !== null;
+  }
+
+  private overrideKey() {
+    const q = this.query();
+    return { sector: q.sector!, subsector: q.subsector ?? null, hazard: q.hazard!,
+             period: q.period!, dsCode: this.division()!.ds_code };
+  }
+
+  saveOverride(): void {
+    if (this.overrideValue === null || this.overrideValue < 0 || this.overrideValue > 1) {
+      this.overrideMsg.set('Enter an H × E between 0 and 1.');
+      return;
+    }
+    this.overrideBusy.set(true); this.overrideMsg.set(null);
+    this.api.setNationalOverride({ ...this.overrideKey(), value: this.overrideValue,
+                                   note: this.overrideNote.trim() }).subscribe({
+      next: (r) => this.afterOverride(r.refused, 'Saved. The national maps were re-derived.'),
+      error: (e) => { this.overrideBusy.set(false); this.overrideMsg.set(this.detail(e, 'Not saved.')); },
+    });
+  }
+
+  removeOverride(): void {
+    this.overrideBusy.set(true); this.overrideMsg.set(null);
+    this.api.removeNationalOverride(this.overrideKey()).subscribe({
+      next: (r) => this.afterOverride(r.refused, 'Removed. The calculated H × E is used again.'),
+      error: (e) => { this.overrideBusy.set(false); this.overrideMsg.set(this.detail(e, 'Not removed.')); },
+    });
+  }
+
+  private afterOverride(refused: string[], ok: string): void {
+    this.overrideBusy.set(false);
+    this.overrideMsg.set(refused.length ? ok + ' Note: ' + refused.join('; ') : ok);
+    this.overrideValue = null;
+    this.overrideNote = '';
+    const division = this.division();
+    if (division) this.loadComposition(division.ds_code, this.query(), true);
+    this.nationalChanged.emit();
+  }
+
+  private detail(e: unknown, fallback: string): string {
+    const d = (e as { error?: { detail?: unknown } })?.error?.detail;
+    if (typeof d === 'string') return d;
+    if (Array.isArray(d) && d[0]?.msg) return String(d[0].msg);
+    return fallback;
   }
 
   /** Who could add their own figures here if they switched the Track filter. */

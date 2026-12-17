@@ -19,7 +19,7 @@ from app.config import get_settings
 from app.db import open_pool_or_none
 from app.routers import (accounts, admin, approvals, assessments, auth, catalog_admin, compute,
                          coverage, data_requests, health, imports, maps, messages,
-                         national_settings, profiles, reference, vulnerability)
+                         national_overrides, national_settings, profiles, reference, vulnerability)
 
 logging.basicConfig(level=logging.INFO)
 
@@ -66,3 +66,4 @@ app.include_router(approvals.router, prefix="/api")
 app.include_router(data_requests.router, prefix="/api")
 app.include_router(messages.router, prefix="/api")
 app.include_router(national_settings.router, prefix="/api")
+app.include_router(national_overrides.router, prefix="/api")

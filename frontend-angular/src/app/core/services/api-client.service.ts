@@ -60,6 +60,24 @@ export class ApiClientService {
   private readonly http = inject(HttpClient);
   private readonly base = environment.apiBaseUrl;
 
+  /** PUT /national-overrides -- the administrator's national H x E for one
+   * division (NOTED-22/23 item 4). Provincial maps are not affected. */
+  setNationalOverride(body: {
+    sector: string; subsector?: string | null; hazard: string; period: string;
+    dsCode: string; value: number; note: string;
+  }): Observable<{ ok: boolean; refused: string[] }> {
+    return this.http.put<{ ok: boolean; refused: string[] }>(
+      `${this.base}/national-overrides`, body, WITH_CREDENTIALS);
+  }
+
+  /** DELETE /national-overrides -- back to the calculated national H x E. */
+  removeNationalOverride(body: {
+    sector: string; subsector?: string | null; hazard: string; period: string; dsCode: string;
+  }): Observable<{ ok: boolean; refused: string[] }> {
+    return this.http.delete<{ ok: boolean; refused: string[] }>(
+      `${this.base}/national-overrides`, { body, withCredentials: true });
+  }
+
   /** GET /vulnerability -- results for the current filter selection. */
   getVulnerability(query: VulnerabilityQuery): Observable<VulnerabilityUnit[]> {
     const params = toHttpParams({ ...query });
