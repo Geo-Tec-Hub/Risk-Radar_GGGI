@@ -389,8 +389,12 @@ async def recompute_track_province(conn, profile_id: int, province_id: int,
                  JOIN ds_division d ON d.id = iv.ds_division_id
                  JOIN profile_indicator pi ON pi.indicator_id = iv.indicator_id
                                           AND pi.profile_id = $1
-                WHERE d.province_id = $2 AND iv.source = $3::source_type""",
-            profile_id, province_id, track)
+                WHERE d.province_id = $2 AND iv.source = $3::source_type
+                  -- only divisions with figures entered FOR this period: a
+                  -- recompute of an empty period must not carry earlier
+                  -- assessments into it (client NOTED-22/23 item 8)
+                  AND iv.year_start = $4 AND iv.year_end = $5""",
+            profile_id, province_id, track, year_start, year_end)
         # ... and divisions assessed by index only.
         divs = list(divs) + list(await conn.fetch(
             """SELECT DISTINCT t.ds_division_id
@@ -399,8 +403,9 @@ async def recompute_track_province(conn, profile_id: int, province_id: int,
                  JOIN vulnerability_profile vp ON vp.id = $1
                 WHERE d.province_id = $2 AND t.source = $3::source_type
                   AND t.sector_id = vp.sector_id AND t.hazard_type_id = vp.hazard_type_id
-                  AND t.subsector_id IS NOT DISTINCT FROM vp.subsector_id""",
-            profile_id, province_id, track))
+                  AND t.subsector_id IS NOT DISTINCT FROM vp.subsector_id
+                  AND t.year_start = $4 AND t.year_end = $5""",
+            profile_id, province_id, track, year_start, year_end))
         seen_divs: set[int] = set()
         for d in divs:
             if d["ds_division_id"] in seen_divs:
