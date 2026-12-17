@@ -25,6 +25,7 @@
       }
       @if (auth.hasRole('admin')) {
         <a routerLink="/admin/model" routerLinkActive="is-active">Model</a>
+        <a routerLink="/admin/national-maps" routerLinkActive="is-active">National maps</a>
       }
       @if (!auth.isAuthenticated()) {
         <a routerLink="/request-data" routerLinkActive="is-active">Request data</a>

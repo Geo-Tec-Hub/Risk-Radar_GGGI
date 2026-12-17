@@ -55,6 +55,14 @@ export class CoverageLegendComponent {
   /** On the hazard layer a dotted division is rank 0 -- no hazard of that kind --
    * not "sector not present" (the hazard map is the same for every sector). */
   private relabelled() {
+    // National map (NOTED-22/23 item 7): provinces the administrator labelled
+    // join these two states, so they take the client's wording.
+    if (this.layer() !== 'hazard' && this.indexScope() === 'national') {
+      return this.legend.map((item) =>
+        item.state === 'unassessed' ? { ...item, label: 'Not assessed', hint: 'hatched — no score' }
+        : item.state === 'not_applicable' ? { ...item, label: 'Not applicable', hint: 'dotted — sector not present or not applicable' }
+        : item);
+    }
     if (this.layer() !== 'hazard') return this.legend;
     return this.legend.map((item) => item.state === 'not_applicable'
       ? { ...item, label: 'No hazard', hint: 'dotted — rank 0 in the hazard map' } : item);
@@ -70,13 +78,16 @@ export class CoverageLegendComponent {
     const c = this.coverage();
     if (!c) return null;
     const p = this.largestRemainder(c);
+    const national = this.indexScope() === 'national';
     const parts = [
       `${c.assessed} assessed (${p.assessed}%)`,
-      `${c.unassessed} unassessed (${p.unassessed}%)`,
+      `${c.unassessed} ${national ? 'not assessed' : 'unassessed'} (${p.unassessed}%)`,
     ];
     if (c.pending > 0) parts.push(`${c.pending} pending (${p.pending}%)`);
     if (c.notApplicable > 0) {
-      parts.push(`${c.notApplicable} where the sector is not present (${p.notApplicable}%)`);
+      parts.push(national
+        ? `${c.notApplicable} not applicable (${p.notApplicable}%)`
+        : `${c.notApplicable} where the sector is not present (${p.notApplicable}%)`);
     }
     return `${parts.join(' · ')} — ${c.total} DS divisions`;
   });

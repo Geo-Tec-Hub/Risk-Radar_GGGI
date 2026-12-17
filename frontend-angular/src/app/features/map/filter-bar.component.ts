@@ -3,6 +3,8 @@ import { FormsModule } from '@angular/forms';
 import { ActivatedRoute } from '@angular/router';
 
 import { AuthService } from '../../core/services/auth.service';
+import { hiddenNationally } from '../../core/models/national-map-setting.model';
+import { NationalMapSettingsService } from '../../core/services/national-map-settings.service';
 import { LAYER_LABEL, MAP_LAYERS, MapLayer } from '../../core/models/map-layer.model';
 
 import { ReferenceDataService } from '../../core/services/reference-data.service';
@@ -41,6 +43,7 @@ export class FilterBarComponent implements OnInit {
   private readonly taxonomyService = inject(TaxonomyService);
   private readonly route = inject(ActivatedRoute);
   private readonly auth = inject(AuthService);
+  private readonly nationalSettings = inject(NationalMapSettingsService);
 
   /**
    * Options come from the API, not from constants. The SRS §5.3 literals had
@@ -75,7 +78,14 @@ export class FilterBarComponent implements OnInit {
    */
   readonly sectors = computed(() => {
     const province = this.province();
-    const all = this.taxonomy()?.sectors ?? [];
+    let all = this.taxonomy()?.sectors ?? [];
+    // National maps withheld by the administrator for now (NOTED-22/23 item 3).
+    if (this.indexScope() === 'national') {
+      const hidden = this.nationalSettings.settings();
+      all = all.filter((s) => !hiddenNationally(hidden, s.code) &&
+        (s.subsectors.length === 0 ||
+         s.subsectors.some((sub) => !hiddenNationally(hidden, s.code, sub.code))));
+    }
     if (!province) return all;
     return all.filter((s) =>
       this.availableIn(s.hazards, province) ||
@@ -175,13 +185,19 @@ export class FilterBarComponent implements OnInit {
     if (scope === 'national') this.track.set('final');
     // A normal user goes back to the final (expert-first) map on provincial.
     else if (this.track() === 'final' || !this.showTrack()) this.track.set('expert');
+    // A sector withheld nationally drops out of the lists (NOTED-22/23 item 3).
+    this.keepSelectionValid();
     this.onFieldChange();
   }
 
   readonly subsectorOptions = computed(() => {
     const province = this.province();
     const selected = this.sectors().find((s) => s.code === this.sector());
-    const subs = selected?.subsectors ?? [];
+    let subs = selected?.subsectors ?? [];
+    if (this.indexScope() === 'national') {
+      const hidden = this.nationalSettings.settings();
+      subs = subs.filter((sub) => !hiddenNationally(hidden, selected!.code, sub.code));
+    }
     if (!province) return subs;
     return subs.filter((sub) => this.availableIn(sub.hazards, province));
   });
@@ -201,6 +217,7 @@ export class FilterBarComponent implements OnInit {
   readonly ready = computed(() => this.taxonomy() !== null);
 
   constructor() {
+    this.nationalSettings.load();
     // Seed the controls the first time the taxonomy arrives, then emit once.
     // Emitting before it arrives would fire a query with no sector or period,
     // which the API can only reject.

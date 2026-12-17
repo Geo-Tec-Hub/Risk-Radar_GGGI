@@ -78,6 +78,14 @@ export const routes: Routes = [
     canActivate: [adminGuard],
   },
   {
+    // National map settings (NOTED-22/23 items 3, 7): withhold a sector's
+    // national map for now; label provinces not assessed / not applicable.
+    path: 'admin/national-maps',
+    loadComponent: () => import('./features/admin/admin-national-maps.component').then((m) => m.AdminNationalMapsComponent),
+    title: 'Climatica — National map settings',
+    canActivate: [adminGuard],
+  },
+  {
     path: 'coverage',
     // FR-5.17 / Stage 5.6: why each profile in a province is or is not on the
     // map -- weights unfinished, values missing, or simply not recomputed.
