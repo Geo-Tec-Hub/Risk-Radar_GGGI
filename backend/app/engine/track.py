@@ -337,15 +337,16 @@ async def rescale_track_profile(conn, profile_id: int, track: str,
     no official bounds either, the results stay the raw product (None).
     Returns (lo, hi) or None."""
     ext = await conn.fetchrow(
-        """SELECT min(hazard_index * exposure_index)::float8 AS lo,
-                  max(hazard_index * exposure_index)::float8 AS hi
-             FROM vulnerability_result
-            WHERE profile_id = $1 AND source = $2::source_type
-              AND index_scope = 'provincial'
-              AND year_start = $3 AND year_end = $4
-              -- hidden on the map, so it must not stretch the scale (same
-              -- rule as engine.vulnerability.product_bounds)
-              AND COALESCE((method->>'sector_absent')::boolean, false) = false""",
+        """SELECT min(p)::float8 AS lo, max(p)::float8 AS hi FROM (
+             SELECT CASE WHEN COALESCE((method->>'sector_absent')::boolean, false)
+                         -- sector not present: product 0, and it anchors the
+                         -- scale (same rule as engine.vulnerability.product_bounds,
+                         -- owner, NOTED-22/23 items 3-4)
+                         THEN 0.0 ELSE hazard_index * exposure_index END AS p
+               FROM vulnerability_result
+              WHERE profile_id = $1 AND source = $2::source_type
+                AND index_scope = 'provincial'
+                AND year_start = $3 AND year_end = $4) x""",
         profile_id, track, year_start, year_end)
     if ext is not None and ext["lo"] is not None and ext["hi"] is not None \
             and ext["hi"] > ext["lo"]:
