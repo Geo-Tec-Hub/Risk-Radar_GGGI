@@ -37,12 +37,15 @@ and the result row records how many people it rests on.
 
 DIRECT INDEX ENTRY (2 Oct 2026). A contributor may instead give just a
 Hazard index and a Potential Exposure index (0-1), stored in
-`track_index_entry`. Each person uses one way per division/scope/period. The
-track's H and E are then the mean over ALL contributors: the parameter group
-counts as its number of contributors at the H and E computed from their mean
-figures, and each index contributor counts once at their own H and E. The raw
-product and the rescale are computed exactly as for parameters -- nobody types
-them. `method.entry` records 'parameters', 'index' or 'mixed'.
+`track_index_entry`. Each person uses one way per division/scope/period.
+Where a division has ANY index entry, the track's H and E are the mean over
+the index contributors only; parameter figures for that division are not used
+(NOTED-22/23, Dec 2026 -- they were mostly leftovers that Remove cannot delete
+because other profiles share the variables, and averaging them in made the
+summary disagree with what the expert entered). The raw product and the
+rescale are computed exactly as for parameters -- nobody types them.
+`method.entry` records 'parameters' or 'index' ('mixed' only on results
+written before Dec 2026).
 
 NEVER MIXED WITH THE DATA TRACK. Every query below names its source. The data
 engine was also changed to read `source = 'data'` only -- before that, the first
@@ -210,6 +213,19 @@ async def compute_track_division(conn, profile_id: int, division_id: int,
     missing = [m["code"] for m in counted if m["indicator_id"] not in vals]
 
     param_ok = bool(vals) and not refusal and not missing
+    # INDEX ENTRIES OVERRIDE LEFTOVER FIGURES (client NOTED-22/23 items 2 and 5,
+    # owner, Dec 2026). Parameter figures are keyed by variable, and most
+    # variables are shared (a drought variable by every drought profile, a
+    # cattle exposure variable by cattle-drought and cattle-flood), so Remove
+    # keeps them for the other profiles and an index save clears only the
+    # saver's own. Those leftovers -- mostly entered from the admin account --
+    # were then averaged with the new index entry ("mixed"): an expert entered
+    # E = 0.50 and the summary showed 0.2503. Where a division has an index
+    # entry, the index entries alone now make the score.
+    overridden = 0
+    if idx and param_ok:
+        overridden = n_param
+        param_ok = False
     if not param_ok and not idx:
         await _clear()
         if refusal and vals:
@@ -291,7 +307,12 @@ async def compute_track_division(conn, profile_id: int, division_id: int,
         "index_contributors": n_idx,
         "sector_absent": sector_absent,
     }
-    if missing and idx and vals:
+    if overridden:
+        method["overridden_parameter_contributors"] = overridden
+        method["note"] = ("parameter figures from %d contributor%s were not used: an index "
+                          "entry for this division overrides them"
+                          % (overridden, "" if overridden == 1 else "s"))
+    elif missing and idx and vals:
         method["note"] = ("parameter figures are incomplete for the current profile, "
                           "so only the index entries were used")
     await _clear()
