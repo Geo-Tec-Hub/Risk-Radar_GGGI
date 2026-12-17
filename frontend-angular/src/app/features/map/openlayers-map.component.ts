@@ -375,6 +375,9 @@ export class OpenlayersMapComponent implements AfterViewInit, OnDestroy {
     // there is no division panel to open for it.
     if (this.layer() === 'hazard') return false;
     const unit = this.unitsByCode().get(feature.get('ds_code') as string);
+    // A province labelled "Not assessed" / "Not applicable" on the national map
+    // has no profile, so there is no composition to open (NOTED-22/23 item 7).
+    if (unit?.note) return false;
     return unit?.state !== 'not_applicable' || this.allowNotApplicable();
   }
 
