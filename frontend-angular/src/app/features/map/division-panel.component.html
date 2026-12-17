@@ -43,6 +43,12 @@
            entry form below lists the same variables with an input each - show
            them once, not twice. -->
       @if (!(query().track !== 'data' && c.state === 'unassessed' && auth.isAuthenticated())) {
+      @if (c.rawNotEntered) {
+        <p class="panel__status">
+          No raw data entered: this assessment was entered as Hazard and Exposure indexes, so there are
+          no variable figures behind it.
+        </p>
+      }
       @if (c.hazardVariables.length > 0) {
         <h4 class="panel__block-title">Hazard variables</h4>
         <table class="panel__variables">

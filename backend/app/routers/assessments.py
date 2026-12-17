@@ -269,7 +269,14 @@ async def form(
             """, div["id"], ids, track, y0)}
         n_people = await contributors(conn, prof["id"], div["id"], track, y0)
         idx = await index_entries(conn, prof, div["id"], track, y0)
-        n_people += len(idx)
+        if idx:
+            # An index entry overrides leftover parameter figures (engine/track.py,
+            # NOTED-22/23): the score rests on the index contributors alone, so
+            # the form says so and shows no average of the unused figures.
+            n_people = len(idx)
+            means = {}
+        else:
+            n_people += len(idx)
         my_idx = next((r for r in idx if user is not None and r["user_id"] == user.id), None)
         my_entered = None
         if my_idx is not None:
