@@ -13,20 +13,24 @@
 --   track_withdrawal, assessment_history (bookkeeping for those entries)
 -- Waiting approvals for 2026-2030 are rejected with a note, not deleted.
 --
--- SAFE TO READ FIRST. Run with  -v apply=0  (the default) to see the counts
--- only. Run with  -v apply=1  to back up and delete, in one transaction.
--- Backups go to schema backup_2026_2030 (dropped and recreated each apply).
+-- HOW TO RUN (on the server, after the deploy that brings this file):
+--   server/deploy.sh sql server/sql/cleanup_period_2026_2030.sql
+-- deploy.sh takes a full database backup first. The rows are also copied to
+-- schema backup_2026_2030 (kept across runs), all in one transaction.
+-- To see the counts only, without changing anything:
+--   psql -d riskradar -v preview=1 -f server/sql/cleanup_period_2026_2030.sql
 --
---   psql -d riskradar -f cleanup_period_2026_2030.sql               -- preview
---   psql -d riskradar -v apply=1 -f cleanup_period_2026_2030.sql    -- apply
+-- It lives in server/sql/, not backend/db/, on purpose: it is a one-off data
+-- fix, not a schema change, so it must not stop the automatic deploy.
 --
 -- Afterwards 2026-2030 disappears from the map's Period list by itself
 -- (GET /api/vulnerability/periods lists only periods that hold results).
 
 \set ON_ERROR_STOP on
-\if :{?apply}
-\else
+\if :{?preview}
   \set apply 0
+\else
+  \set apply 1
 \endif
 
 \echo '== rows stamped 2026-2030 =='
@@ -56,17 +60,22 @@ ORDER BY 1, 2, 3, 4;
 \if :apply
 BEGIN;
 
-DROP SCHEMA IF EXISTS backup_2026_2030 CASCADE;
-CREATE SCHEMA backup_2026_2030;
-CREATE TABLE backup_2026_2030.vulnerability_result AS
+-- Backups ACCUMULATE: a second run never overwrites the first one's copy.
+CREATE SCHEMA IF NOT EXISTS backup_2026_2030;
+CREATE TABLE IF NOT EXISTS backup_2026_2030.vulnerability_result AS SELECT * FROM vulnerability_result WITH NO DATA;
+INSERT INTO backup_2026_2030.vulnerability_result
     SELECT * FROM vulnerability_result WHERE year_start = 2026 AND year_end = 2030;
-CREATE TABLE backup_2026_2030.indicator_value AS
+CREATE TABLE IF NOT EXISTS backup_2026_2030.indicator_value AS SELECT * FROM indicator_value WITH NO DATA;
+INSERT INTO backup_2026_2030.indicator_value
     SELECT * FROM indicator_value WHERE year_start = 2026 AND year_end = 2030;
-CREATE TABLE backup_2026_2030.track_index_entry AS
+CREATE TABLE IF NOT EXISTS backup_2026_2030.track_index_entry AS SELECT * FROM track_index_entry WITH NO DATA;
+INSERT INTO backup_2026_2030.track_index_entry
     SELECT * FROM track_index_entry WHERE year_start = 2026 AND year_end = 2030;
-CREATE TABLE backup_2026_2030.track_withdrawal AS
+CREATE TABLE IF NOT EXISTS backup_2026_2030.track_withdrawal AS SELECT * FROM track_withdrawal WITH NO DATA;
+INSERT INTO backup_2026_2030.track_withdrawal
     SELECT * FROM track_withdrawal WHERE year_start = 2026 AND year_end = 2030;
-CREATE TABLE backup_2026_2030.assessment_history AS
+CREATE TABLE IF NOT EXISTS backup_2026_2030.assessment_history AS SELECT * FROM assessment_history WITH NO DATA;
+INSERT INTO backup_2026_2030.assessment_history
     SELECT * FROM assessment_history WHERE year_start = 2026 AND year_end = 2030;
 
 DELETE FROM vulnerability_result WHERE year_start = 2026 AND year_end = 2030;
@@ -85,5 +94,5 @@ UPDATE pending_change
 COMMIT;
 \echo '== removed; backups are in schema backup_2026_2030 =='
 \else
-\echo '== preview only: nothing changed. Re-run with -v apply=1 to remove. =='
+\echo '== preview only: nothing changed. Run without -v preview=1 to remove. =='
 \endif
