@@ -41,6 +41,8 @@ import json
 from dataclasses import dataclass, field
 from typing import Optional
 
+import asyncpg
+
 from app.engine.vulnerability import _rescale, product_bounds
 
 
@@ -88,6 +90,22 @@ def _scope_name(sc: dict) -> str:
 
 BASES = ("data", "expert", "final")      # Official, Expert, Final national maps
 _BASE_LABEL = {"data": "Official", "expert": "Expert", "final": "Final"}
+
+
+async def national_overrides(conn, sc: dict, year_start: int, year_end: int
+                             ) -> dict[int, dict]:
+    """division id -> {value, note} of the administrator's national H x E for
+    this scope and period. Empty when the table does not exist yet."""
+    try:
+        rows = await conn.fetch(
+            """SELECT ds_division_id, raw_product, note FROM national_override
+                WHERE sector_id = $1 AND subsector_id IS NOT DISTINCT FROM $2
+                  AND hazard_type_id = $3 AND year_start = $4 AND year_end = $5""",
+            sc["sector_id"], sc["subsector_id"], sc["hazard_type_id"], year_start, year_end)
+    except asyncpg.UndefinedTableError:
+        return {}
+    return {r["ds_division_id"]: {"value": float(r["raw_product"]), "note": r["note"]}
+            for r in rows}
 
 
 async def compute_national(conn, sc: dict, year_start: int, year_end: int,
@@ -159,6 +177,18 @@ async def compute_national(conn, sc: dict, year_start: int, year_end: int,
     if not rows:
         return NationalRefusal(name, "no expert scores yet")
 
+    # ADMINISTRATOR OVERRIDES (client NOTED-22/23 item 4). On the Expert and
+    # Final national maps a division's H x E can be set directly; it replaces
+    # the provincial product HERE ONLY -- the provincial rows are untouched --
+    # and the national rescale below runs over it like any other product.
+    overrides: dict[int, dict] = {}
+    if basis in ("expert", "final"):
+        overrides = await national_overrides(conn, sc, year_start, year_end)
+        if overrides:
+            rows = [(p, d, h, e, overrides[d]["value"] if d in overrides else prod,
+                     absent and d not in overrides, t)
+                    for (p, d, h, e, prod, absent, t) in rows]
+
     keys = list(range(len(rows)))
     lo, hi = product_bounds({k: rows[k][4] for k in keys}, {k: rows[k][5] for k in keys})
     method_base = {
@@ -171,7 +201,11 @@ async def compute_national(conn, sc: dict, year_start: int, year_end: int,
     }
     out = [(d, p["id"], p["hazard_type_id"], p["sector_id"], p["subsector_id"],
             year_start, year_end, e, h, min(1.0, max(0.0, _rescale(prod, lo, hi))),
-            json.dumps({**method_base, "sector_absent": absent, "track": t}), lo, hi, basis)
+            json.dumps({**method_base, "sector_absent": absent, "track": t,
+                        **({"national_override": {
+                            "value": overrides[d]["value"], "note": overrides[d]["note"],
+                            "calculated": h * e}} if d in overrides else {})}),
+            lo, hi, basis)
            for (p, d, h, e, prod, absent, t) in rows]
     async with conn.transaction():
         await conn.execute(
