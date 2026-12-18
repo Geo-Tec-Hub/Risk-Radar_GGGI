@@ -43,7 +43,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from app.deps import CurrentUser, db, get_current_user, get_optional_user
-from app.engine.track import (compute_track_division, contributors, index_entries,
+from app.engine.track import (compute_track_division, index_entries, parameter_means,
                                rescale_track_profile)
 from app.engine.track import is_withdrawn
 from app.approval_store import pending_for, submit_change
@@ -257,26 +257,11 @@ async def form(
                    AND year_start <= $5
                  ORDER BY indicator_id, year_start DESC, id DESC
                 """, div["id"], ids, track, user.id, y0)}
-        means = {r["indicator_id"]: r["mean"] for r in await conn.fetch(
-            """
-            SELECT indicator_id, avg(raw_value)::float8 AS mean FROM (
-                SELECT DISTINCT ON (indicator_id, user_id) indicator_id, raw_value
-                  FROM indicator_value
-                 WHERE ds_division_id = $1 AND indicator_id = ANY($2::bigint[])
-                   AND source = $3::source_type AND year_start <= $4
-                 ORDER BY indicator_id, user_id, year_start DESC, id DESC) l
-             GROUP BY indicator_id
-            """, div["id"], ids, track, y0)}
-        n_people = await contributors(conn, prof["id"], div["id"], track, y0)
+        # The average shown is over the people the score counts: complete sets
+        # entered after the last Remove, one per person (engine/track.py).
+        means, n_param = await parameter_means(conn, prof, div["id"], track, y0, y1, ids)
         idx = await index_entries(conn, prof, div["id"], track, y0)
-        if idx:
-            # An index entry overrides leftover parameter figures (engine/track.py,
-            # NOTED-22/23): the score rests on the index contributors alone, so
-            # the form says so and shows no average of the unused figures.
-            n_people = len(idx)
-            means = {}
-        else:
-            n_people += len(idx)
+        n_people = n_param + len(idx)
         my_idx = next((r for r in idx if user is not None and r["user_id"] == user.id), None)
         my_entered = None
         if my_idx is not None:
