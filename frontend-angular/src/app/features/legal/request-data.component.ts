@@ -33,6 +33,7 @@ import { environment } from '../../../environments/environment';
         <label>Province
           <select [ngModel]="province()" (ngModelChange)="province.set($event)" name="p">
             <option [ngValue]="''">Select…</option>
+            <option [ngValue]="'ALL'">Whole country</option>
             @for (p of provinces(); track p.code) { <option [ngValue]="p.code">{{ p.name }}</option> }
           </select></label>
         <label>Sector

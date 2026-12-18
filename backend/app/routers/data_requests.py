@@ -54,7 +54,7 @@ class RequestIn(BaseModel):
     email: str = Field(min_length=3, max_length=320)
     organization: Optional[str] = Field(default=None, max_length=200)
     purpose: str = Field(min_length=5, max_length=2000)
-    province: str = Field(description="province code, e.g. CEN")
+    province: str = Field(description="province code, e.g. CEN, or ALL for the whole country")
     sector: str
     subsector: Optional[str] = None
     hazard: str
@@ -80,8 +80,11 @@ class RequestOut(BaseModel):
 
 @router.post("", status_code=201)
 async def create(body: RequestIn, pool: asyncpg.Pool = Depends(db)) -> dict:
-    pid = await pool.fetchval("SELECT id FROM province WHERE code = $1", body.province.upper())
-    if pid is None:
+    # NOTED-22/23 item 6: ALL = the whole country, stored as no province.
+    whole = body.province.upper() == "ALL"
+    pid = None if whole else await pool.fetchval(
+        "SELECT id FROM province WHERE code = $1", body.province.upper())
+    if pid is None and not whole:
         raise HTTPException(422, "unknown province")
     if "@" not in body.email:
         raise HTTPException(422, "please give a valid e-mail address")
@@ -102,7 +105,7 @@ async def create(body: RequestIn, pool: asyncpg.Pool = Depends(db)) -> dict:
         "%s (%s%s) asks for the index data of %s / %s%s / %s / %s.\n\nPurpose: %s\n\n"
         "Handle it here: %s/admin/data-requests\n"
         % (body.full_name, body.email, ", " + body.organization if body.organization else "",
-           body.province, body.sector, "/" + body.subsector if body.subsector else "",
+           "Whole country" if whole else body.province, body.sector, "/" + body.subsector if body.subsector else "",
            body.hazard, body.period, body.purpose, get_settings().public_url)))
     return {"id": rid, "status": "new",
             "message": "Your request has been sent to the data sharing administrator, "
@@ -110,7 +113,7 @@ async def create(body: RequestIn, pool: asyncpg.Pool = Depends(db)) -> dict:
 
 
 _LIST_SQL = """
-    SELECT r.*, p.name AS province, u.full_name AS handler
+    SELECT r.*, COALESCE(p.name, 'Whole country') AS province, u.full_name AS handler
       FROM data_request r
       LEFT JOIN province p ON p.id = r.province_id
       LEFT JOIN app_user u ON u.id = r.handled_by
@@ -172,17 +175,52 @@ async def build_pdf(pool, request_id: int) -> tuple[str, bytes]:
     req = await pool.fetchrow(_LIST_SQL + " WHERE r.id = $1", request_id)
     if req is None:
         raise HTTPException(404, "no such request")
+    # One province, or (no province = whole country, NOTED-22/23 item 6) every
+    # province holding an active profile for the sector and hazard. Each keeps
+    # its own provincial index and weights: the values are not comparable
+    # across a provincial boundary, so they are never merged into one table.
+    async with pool.acquire() as conn:
+        provinces = await conn.fetch(
+            """SELECT DISTINCT p.id, p.code, p.name
+                 FROM vulnerability_profile vp
+                 JOIN province p ON p.id = vp.province_id
+                 JOIN sector s ON s.id = vp.sector_id
+                 LEFT JOIN subsector ss ON ss.id = vp.subsector_id
+                 JOIN hazard_type h ON h.id = vp.hazard_type_id
+                WHERE vp.is_active AND ($1::smallint IS NULL OR vp.province_id = $1)
+                  AND s.code = $2 AND COALESCE(ss.code, '-') = COALESCE($3, '-')
+                  AND h.code = $4
+                ORDER BY p.name""",
+            req["province_id"], req["sector_code"], req["subsector_code"], req["hazard_code"])
+    sections = []
+    for pr in provinces:
+        sec = await _province_section(pool, req, pr)
+        if sec is not None:
+            sections.append(sec)
+    if not sections:
+        raise HTTPException(404, "no active profile for that request")
+    body = _render(req, sections)
+    if req["province_id"] is None:
+        name = "Climatica_data_national_%s%s_%s_%s.pdf" % (
+            req["sector_code"], "-" + req["subsector_code"] if req["subsector_code"] else "",
+            req["hazard_code"], req["period"])
+    else:
+        name = "Climatica_data_%s_%s.pdf" % (sections[0][1]["code"], req["period"])
+    return name, body
+
+
+async def _province_section(pool, req, pr):
+    """(province row, profile, track, units, weights) for one province."""
     from app.routers.vulnerability import results as vulnerability_results
-    pcode = await pool.fetchval("SELECT code FROM province WHERE id = $1", req["province_id"])
     track = "expert"
     units = await vulnerability_results(
-        province=pcode, sector=req["sector_code"], hazard=req["hazard_code"],
+        province=pr["code"], sector=req["sector_code"], hazard=req["hazard_code"],
         period=req["period"], subsector=req["subsector_code"], indexScope="provincial",
         track=track, pool=pool)
     if not any(u.state == "assessed" for u in units):
         track = "data"
         units = await vulnerability_results(
-            province=pcode, sector=req["sector_code"], hazard=req["hazard_code"],
+            province=pr["code"], sector=req["sector_code"], hazard=req["hazard_code"],
             period=req["period"], subsector=req["subsector_code"], indexScope="provincial",
             track=track, pool=pool)
     async with pool.acquire() as conn:
@@ -195,9 +233,9 @@ async def build_pdf(pool, request_id: int) -> tuple[str, bytes]:
                  JOIN hazard_type h ON h.id = vp.hazard_type_id
                 WHERE vp.is_active AND vp.province_id = $1 AND s.code = $2
                   AND COALESCE(ss.code, '-') = COALESCE($3, '-') AND h.code = $4""",
-            req["province_id"], req["sector_code"], req["subsector_code"], req["hazard_code"])
+            pr["id"], req["sector_code"], req["subsector_code"], req["hazard_code"])
         if prof is None:
-            raise HTTPException(404, "no active profile for that request")
+            return None
         weights = await conn.fetch(
             """SELECT ic.code, ic.name, pi.domain::text AS domain, pi.weight_pct::float8 AS w,
                       ic.unit, pi.relationship::text AS rel,
@@ -208,9 +246,8 @@ async def build_pdf(pool, request_id: int) -> tuple[str, bytes]:
                         ON ps.indicator_id = ic.id AND ps.province_id = $2
                 WHERE pi.profile_id = $1 AND pi.consensus IN ('agreed', 'contested')
                 ORDER BY pi.domain DESC, pi.weight_pct DESC NULLS LAST, ic.code""",
-            prof["id"], req["province_id"])
-    body = _render(req, prof, track, units, weights)
-    return "Climatica_data_%s_%s.pdf" % (prof["code"], req["period"]), body
+            prof["id"], pr["id"])
+    return pr, prof, track, units, weights
 
 
 @router.post("/{request_id}/send", response_model=RequestOut)
@@ -257,7 +294,7 @@ async def remove(
         raise HTTPException(404, "no such request")
 
 
-def _render(req, prof, track, units, weights) -> bytes:
+def _render(req, sections) -> bytes:
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import getSampleStyleSheet
@@ -290,52 +327,72 @@ def _render(req, prof, track, units, weights) -> bytes:
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=15 * mm, rightMargin=15 * mm,
                             topMargin=15 * mm, bottomMargin=35 * mm,
                             title="Climatica index data", author="Climatica")
-    what = prof["sector"] + (" / " + prof["subsector"] if prof["subsector"] else "")
+    from reportlab.platypus import PageBreak
+    prof0 = sections[0][1]
+    what = prof0["sector"] + (" / " + prof0["subsector"] if prof0["subsector"] else "")
+    whole = req["province_id"] is None
+    prepared = "Prepared for %s%s on %s." % (
+        req["full_name"], (", " + req["organization"]) if req["organization"] else "",
+        datetime.date.today().strftime("%d %b %Y"))
     flow = [
         Paragraph("Climatica - index data", st["Title"]),
-        Paragraph("%s Province  |  %s  |  %s  |  %s" % (req["province"], what, prof["hazard"],
-                                                       req["period"]), st["Heading4"]),
-        Paragraph("Prepared for %s%s on %s. Profile %s (version %d). Source: %s track "
-                  "(the expert track where it has scores, otherwise the official track). "
-                  "Indexes are provincial: scaled within %s Province." % (
-                      req["full_name"], (", " + req["organization"]) if req["organization"] else "",
-                      datetime.date.today().strftime("%d %b %Y"), prof["code"], prof["version"],
-                      "Expert" if track == "expert" else "Official", req["province"]), small),
-        Spacer(1, 4 * mm),
-        Paragraph("Index values by DS division", st["Heading3"]),
+        Paragraph("%s  |  %s  |  %s  |  %s" % (
+            "Whole country" if whole else req["province"] + " Province", what,
+            prof0["hazard"], req["period"]), st["Heading4"]),
     ]
-    rows = [["DS division", "District", "Hazard index (H)", "Exposure index (E)", "H x E",
-             "Present exposure index"]]
-    for u in sorted(units, key=lambda x: (x.district, x.dsDivision)):
-        if u.hazardIndex is None:
-            continue
-        rows.append([u.dsDivision, u.district, "%.4f" % u.hazardIndex, "%.4f" % u.exposureIndex,
-                     "%.4f" % (u.hazardIndex * u.exposureIndex),
-                     "%.4f" % u.value if u.value is not None else "sector not present"])
-    t = Table(rows, repeatRows=1, colWidths=[38 * mm, 30 * mm, 26 * mm, 28 * mm, 20 * mm, 36 * mm])
-    t.setStyle(TableStyle([
-        ("FONT", (0, 0), (-1, -1), "Helvetica", 7.5),
-        ("FONT", (0, 0), (-1, 0), "Helvetica-Bold", 7.5),
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e9ecef")),
-        ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#adb5bd")),
-        ("ALIGN", (2, 1), (-1, -1), "RIGHT"),
-    ]))
-    flow += [t, Spacer(1, 6 * mm), Paragraph("Profile weights", st["Heading3"])]
-    wrows = [["Domain", "Variable", "Weight %", "Unit", "Data source", "Direction"]]
-    for w in weights:
-        wrows.append([w["domain"].capitalize(), Paragraph(w["name"] or w["code"], cell),
-                      "%g" % w["w"] if w["w"] is not None else "-", Paragraph(w["unit"] or "-", cell),
-                      Paragraph(w["source"] or "-", cell),
-                      Paragraph("+ (higher = more exposed)" if w["rel"] == "higher_is_worse"
-                                else "&minus; (higher = less exposed)", cell)])
-    wt = Table(wrows, repeatRows=1, colWidths=[17 * mm, 55 * mm, 15 * mm, 24 * mm, 36 * mm, 33 * mm])
-    wt.setStyle(TableStyle([
-        ("FONT", (0, 0), (-1, -1), "Helvetica", 7.5),
-        ("FONT", (0, 0), (-1, 0), "Helvetica-Bold", 7.5),
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e9ecef")),
-        ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#adb5bd")),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-    ]))
-    flow.append(wt)
+    if whole:
+        flow += [Paragraph(
+            prepared + " One section per province with a profile for this sector and hazard. "
+            "Indexes are provincial: each is scaled within its own province, so values are "
+            "not comparable across provinces.", small), Spacer(1, 2 * mm)]
+    for i, (pr, prof, track, units, weights) in enumerate(sections):
+        if whole:
+            if i:
+                flow.append(PageBreak())
+            flow.append(Paragraph("%s Province" % pr["name"], st["Heading2"]))
+        flow += [
+            Paragraph("%sProfile %s (version %d). Source: %s track "
+                      "(the expert track where it has scores, otherwise the official track). "
+                      "Indexes are provincial: scaled within %s Province." % (
+                          "" if whole else prepared + " ", prof["code"], prof["version"],
+                          "Expert" if track == "expert" else "Official", pr["name"]), small),
+            Spacer(1, 4 * mm),
+            Paragraph("Index values by DS division", st["Heading3"]),
+        ]
+        rows = [["DS division", "District", "Hazard index (H)", "Exposure index (E)", "H x E",
+                 "Present exposure index"]]
+        for u in sorted(units, key=lambda x: (x.district, x.dsDivision)):
+            if u.hazardIndex is None:
+                continue
+            rows.append([u.dsDivision, u.district, "%.4f" % u.hazardIndex,
+                         "%.4f" % u.exposureIndex, "%.4f" % (u.hazardIndex * u.exposureIndex),
+                         "%.4f" % u.value if u.value is not None else "sector not present"])
+        t = Table(rows, repeatRows=1,
+                  colWidths=[38 * mm, 30 * mm, 26 * mm, 28 * mm, 20 * mm, 36 * mm])
+        t.setStyle(TableStyle([
+            ("FONT", (0, 0), (-1, -1), "Helvetica", 7.5),
+            ("FONT", (0, 0), (-1, 0), "Helvetica-Bold", 7.5),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e9ecef")),
+            ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#adb5bd")),
+            ("ALIGN", (2, 1), (-1, -1), "RIGHT"),
+        ]))
+        flow += [t, Spacer(1, 6 * mm), Paragraph("Profile weights", st["Heading3"])]
+        wrows = [["Domain", "Variable", "Weight %", "Unit", "Data source", "Direction"]]
+        for w in weights:
+            wrows.append([w["domain"].capitalize(), Paragraph(w["name"] or w["code"], cell),
+                          "%g" % w["w"] if w["w"] is not None else "-",
+                          Paragraph(w["unit"] or "-", cell), Paragraph(w["source"] or "-", cell),
+                          Paragraph("+ (higher = more exposed)" if w["rel"] == "higher_is_worse"
+                                    else "&minus; (higher = less exposed)", cell)])
+        wt = Table(wrows, repeatRows=1,
+                   colWidths=[17 * mm, 55 * mm, 15 * mm, 24 * mm, 36 * mm, 33 * mm])
+        wt.setStyle(TableStyle([
+            ("FONT", (0, 0), (-1, -1), "Helvetica", 7.5),
+            ("FONT", (0, 0), (-1, 0), "Helvetica-Bold", 7.5),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e9ecef")),
+            ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#adb5bd")),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ]))
+        flow.append(wt)
     doc.build(flow, onFirstPage=footer, onLaterPages=footer)
     return buf.getvalue()

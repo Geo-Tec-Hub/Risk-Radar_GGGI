@@ -24,8 +24,8 @@
          instead of taking a full-width row above it. -->
       <div class="map-page__toolbar">
         <button type="button" class="map-page__btn"
-                [disabled]="exportBusy() !== null || !query().province || (!hazardMap() && (isNational() || !isComplete()))"
-                [title]="!query().province ? 'Choose a province to export its map' : isNational() && !hazardMap() ? 'PDF export is for the provincial maps' : ''"
+                [disabled]="exportBusy() !== null || (isNational() && !hazardMap() ? !query().sector || !query().hazard : !query().province || (!hazardMap() && !isComplete()))"
+                [title]="isNational() && !hazardMap() ? 'The national map of this sector and hazard, as a PDF' : !query().province ? 'Choose a province to export its map' : ''"
                 (click)="exportThisMap()">
           {{ exportBusy() === 'one' ? 'Preparing PDF…' : 'Export this map (PDF)' }}
         </button>
@@ -54,7 +54,7 @@
         }
         @if (!auth.isAuthenticated()) {
           <a class="map-page__btn map-page__btn--ghost" routerLink="/request-data"
-             [queryParams]="{ province: query().province, sector: query().sector, subsector: query().subsector, hazard: query().hazard, period: query().period }">
+             [queryParams]="{ province: isNational() ? 'ALL' : query().province, sector: query().sector, subsector: query().subsector, hazard: query().hazard, period: query().period }">
             Request data…
           </a>
         }
