@@ -103,7 +103,7 @@
     ></div>
 
     <aside class="map-page__sidebar" [style.width.px]="sidebarWidth()">
-      <app-division-panel [division]="selectedDivision()" [query]="panelQuery()" (assessmentSaved)="onAssessmentSaved()" />
+      <app-division-panel [division]="selectedDivision()" [query]="panelQuery()" (assessmentSaved)="onAssessmentSaved()" (nationalChanged)="onAssessmentSaved()" />
     </aside>
   </div>
 </div>
