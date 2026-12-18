@@ -30,22 +30,27 @@ across the province; a variable with a single contribution cannot be scaled
 rescaled against nothing. Both cases are written into `method.baseline` so the
 panel can say so -- an unmarked fallback would read as a real provincial score.
 
-SEVERAL CONTRIBUTORS. Each person's figures are kept as their own rows
-(`indicator_value_uniq` includes user_id, which is exactly right here). The
-track's value for a variable is the MEAN of the contributors' latest figures,
-and the result row records how many people it rests on.
+SEVERAL CONTRIBUTORS -- ONE ASSESSMENT PER PERSON (NOTED-22/23, 18 Dec 2026).
+Each person's figures are kept as their own rows (`indicator_value_uniq`
+includes user_id). A person counts as a parameter contributor only with a
+COMPLETE set -- a figure for every weighted variable of the profile -- entered
+after the scope was last Removed on that division. Their own H and E are
+computed from their own set, and the track's H and E are the MEAN over all
+contributors, parameter and index alike. A partial set (typically shared
+drought or cattle variables entered for ANOTHER profile) and figures that
+survived a Remove because other profiles share them are not assessments of
+this profile and are left out. Before this, each variable was averaged over
+whoever had a figure for it, so those leftovers leaked in.
 
 DIRECT INDEX ENTRY (2 Oct 2026). A contributor may instead give just a
 Hazard index and a Potential Exposure index (0-1), stored in
 `track_index_entry`. Each person uses one way per division/scope/period.
-Where a division has ANY index entry, the track's H and E are the mean over
-the index contributors only; parameter figures for that division are not used
-(NOTED-22/23, Dec 2026 -- they were mostly leftovers that Remove cannot delete
-because other profiles share the variables, and averaging them in made the
-summary disagree with what the expert entered). The raw product and the
-rescale are computed exactly as for parameters -- nobody types them.
-`method.entry` records 'parameters' or 'index' ('mixed' only on results
-written before Dec 2026).
+Index entries and complete parameter sets are averaged together, one vote per
+person ('mixed'). (From 17 to 18 Dec 2026 any index entry silently dropped
+every parameter contributor, which stopped two experts being averaged; the
+leftovers that rule was aimed at are now excluded by the two tests above.)
+The raw product and the rescale are computed exactly as for parameters --
+nobody types them. `method.entry` records 'parameters', 'index' or 'mixed'.
 
 NEVER MIXED WITH THE DATA TRACK. Every query below names its source. The data
 engine was also changed to read `source = 'data'` only -- before that, the first
@@ -68,38 +73,68 @@ def _scale(v: float, lo: float, hi: float) -> float:
     return min(1.0, max(0.0, (v - lo) / (hi - lo)))
 
 
-async def track_values(conn, profile_id: int, division_id: int, track: str,
-                       year_start: int) -> dict[int, dict]:
-    """indicator_id -> {mean, n} of the contributors' latest figures."""
+async def removal_cutoff(conn, prof, division_id: int, track: str,
+                         year_start: int, year_end: int):
+    """When this scope was last Removed on this division (None if never).
+    Figures older than that were removed for this scope -- they survive only
+    because other profiles share the variables -- so they do not count here."""
+    return await conn.fetchval(
+        """SELECT max(created_at) FROM assessment_history
+            WHERE ds_division_id = $1 AND sector_id = $2
+              AND subsector_id IS NOT DISTINCT FROM $3 AND hazard_type_id = $4
+              AND source = $5::source_type AND year_start = $6 AND year_end = $7
+              AND reason = 'before a removal'""",
+        division_id, prof["sector_id"], prof["subsector_id"], prof["hazard_type_id"],
+        track, year_start, year_end)
+
+
+async def parameter_sets(conn, prof, division_id: int, track: str, year_start: int,
+                         year_end: int, indicator_ids: list[int],
+                         exclude_users: set[int] = frozenset()
+                         ) -> tuple[dict[int, dict[int, float]], int]:
+    """user id -> {indicator id: figure} for every person with a COMPLETE set
+    for these variables, entered after the scope's last Remove; and how many
+    people hold only a partial or removed set (not counted).
+
+    `exclude_users` are people who assessed the division by index instead."""
+    cutoff = await removal_cutoff(conn, prof, division_id, track, year_start, year_end)
     rows = await conn.fetch(
         """
-        SELECT indicator_id, avg(raw_value)::float8 AS mean, count(*) AS n
-          FROM (
-            SELECT DISTINCT ON (iv.indicator_id, iv.user_id)
-                   iv.indicator_id, iv.raw_value
-              FROM indicator_value iv
-              JOIN profile_indicator pi
-                ON pi.indicator_id = iv.indicator_id AND pi.profile_id = $1
-             WHERE iv.ds_division_id = $2 AND iv.source = $3::source_type
-               AND iv.scenario_id IS NULL AND iv.year_start <= $4
-             ORDER BY iv.indicator_id, iv.user_id, iv.year_start DESC, iv.id DESC
-          ) latest
-         GROUP BY indicator_id
-        """, profile_id, division_id, track, year_start)
-    return {r["indicator_id"]: {"mean": r["mean"], "n": r["n"]} for r in rows}
-
-
-async def contributors(conn, profile_id: int, division_id: int, track: str,
-                       year_start: int) -> int:
-    return int(await conn.fetchval(
-        """
-        SELECT count(DISTINCT iv.user_id)
+        SELECT DISTINCT ON (iv.indicator_id, iv.user_id)
+               iv.user_id, iv.indicator_id, iv.raw_value,
+               COALESCE(iv.updated_at, iv.created_at) AS at
           FROM indicator_value iv
-          JOIN profile_indicator pi
-            ON pi.indicator_id = iv.indicator_id AND pi.profile_id = $1
-         WHERE iv.ds_division_id = $2 AND iv.source = $3::source_type
-           AND iv.year_start <= $4
-        """, profile_id, division_id, track, year_start) or 0)
+         WHERE iv.ds_division_id = $1 AND iv.source = $2::source_type
+           AND iv.scenario_id IS NULL AND iv.year_start <= $3
+           AND iv.indicator_id = ANY($4::bigint[])
+         ORDER BY iv.indicator_id, iv.user_id, iv.year_start DESC, iv.id DESC
+        """, division_id, track, year_start, indicator_ids)
+    by_user: dict[int, dict[int, float]] = {}
+    for r in rows:
+        if r["user_id"] in exclude_users:
+            continue
+        if cutoff is not None and r["at"] is not None and r["at"] <= cutoff:
+            continue
+        by_user.setdefault(r["user_id"], {})[r["indicator_id"]] = float(r["raw_value"])
+    need = set(indicator_ids)
+    complete = {u: v for u, v in by_user.items() if need <= set(v)}
+    seen = {r["user_id"] for r in rows if r["user_id"] not in exclude_users}
+    return complete, len(seen) - len(complete)
+
+
+async def parameter_means(conn, prof, division_id: int, track: str, year_start: int,
+                          year_end: int, indicator_ids: list[int]
+                          ) -> tuple[dict[int, float], int]:
+    """indicator id -> mean of the counted contributors' figures, and how many
+    parameter contributors there are -- what the panel and the form show, so
+    they describe exactly the figures the score used."""
+    idx = await index_entries(conn, prof, division_id, track, year_start)
+    sets, _ = await parameter_sets(conn, prof, division_id, track, year_start, year_end,
+                                   indicator_ids, {r["user_id"] for r in idx})
+    if not sets:
+        return {}, 0
+    return ({i: sum(s[i] for s in sets.values()) / len(sets) for i in indicator_ids},
+            len(sets))
 
 
 async def _official_range(conn, indicator_id: int, province_id: int,
@@ -204,71 +239,73 @@ async def compute_track_division(conn, profile_id: int, division_id: int,
 
     idx = await index_entries(conn, prof, division_id, track, year_start)
 
-    # ---- the parameter group -------------------------------------------
+    # ---- the parameter group: one complete set per person ---------------
     members = await load_memberships(conn, profile_id)
     refusal = check_computable(prof["code"], members)
     counted = [m for m in members if m["consensus"] in ("agreed", "contested")]
-    vals = await track_values(conn, profile_id, division_id, track, year_start)
-    n_param = await contributors(conn, profile_id, division_id, track, year_start)
-    missing = [m["code"] for m in counted if m["indicator_id"] not in vals]
-
-    param_ok = bool(vals) and not refusal and not missing
-    # INDEX ENTRIES OVERRIDE LEFTOVER FIGURES (client NOTED-22/23 items 2 and 5,
-    # owner, Dec 2026). Parameter figures are keyed by variable, and most
-    # variables are shared (a drought variable by every drought profile, a
-    # cattle exposure variable by cattle-drought and cattle-flood), so Remove
-    # keeps them for the other profiles and an index save clears only the
-    # saver's own. Those leftovers -- mostly entered from the admin account --
-    # were then averaged with the new index entry ("mixed"): an expert entered
-    # E = 0.50 and the summary showed 0.2503. Where a division has an index
-    # entry, the index entries alone now make the score.
-    overridden = 0
-    if idx and param_ok:
-        overridden = n_param
-        param_ok = False
-    if not param_ok and not idx:
+    ids = [m["indicator_id"] for m in counted]
+    sets: dict[int, dict[int, float]] = {}
+    not_counted = 0
+    if counted and not refusal:
+        sets, not_counted = await parameter_sets(
+            conn, prof, division_id, track, year_start, year_end, ids,
+            {r["user_id"] for r in idx})
+    if not sets and not idx:
         await _clear()
-        if refusal and vals:
+        if refusal:
             return {"ok": False, "reason": str(refusal)}
+        held = set()
+        if counted:
+            held = {r["indicator_id"] for r in await conn.fetch(
+                """SELECT DISTINCT indicator_id FROM indicator_value
+                    WHERE ds_division_id = $1 AND source = $2::source_type
+                      AND year_start <= $3 AND indicator_id = ANY($4::bigint[])""",
+                division_id, track, year_start, ids)}
         return {"ok": False, "reason": "a value is still needed for every weighted "
-                "variable", "missing": sorted(missing)}
+                "variable", "missing": sorted(m["code"] for m in counted
+                                              if m["indicator_id"] not in held)}
 
     bounds: dict[str, list[float]] = {}
     official_vars = 0
     sector_absent = False
-    h_p = e_p = 0.0
-    if param_ok:
+    per_person: list[tuple[float, float]] = []
+    if sets:
+        ranges = {}
         for m in counted:
-            v = vals[m["indicator_id"]]["mean"]
             rng = await _official_range(conn, m["indicator_id"], prof["province_id"], year_start)
             if rng is not None:
                 official_vars += 1
             else:
                 rng = await _track_range(conn, m["indicator_id"], prof["province_id"],
-                                         track, year_start) or (v, v)
-            lo, hi = min(rng[0], v), max(rng[1], v)
+                                         track, year_start)
+            vs = [s_[m["indicator_id"]] for s_ in sets.values()]
+            lo = min(vs) if rng is None else min(rng[0], *vs)
+            hi = max(vs) if rng is None else max(rng[1], *vs)
+            ranges[m["indicator_id"]] = (lo, hi)
             bounds[m["code"]] = [lo, hi]
-            n = _scale(v, lo, hi)
-            if m["relationship"] == "higher_is_better":
-                n = 1.0 - n
-            if m["domain"] == "hazard":
-                h_p += m["weight_pct"] * n / 100.0
-            else:
-                e_p += m["weight_pct"] * n / 100.0
-        h_p, e_p = min(1.0, max(0.0, h_p)), min(1.0, max(0.0, e_p))
+        for s_ in sets.values():
+            hp = ep = 0.0
+            for m in counted:
+                n = _scale(s_[m["indicator_id"]], *ranges[m["indicator_id"]])
+                if m["relationship"] == "higher_is_better":
+                    n = 1.0 - n
+                if m["domain"] == "hazard":
+                    hp += m["weight_pct"] * n / 100.0
+                else:
+                    ep += m["weight_pct"] * n / 100.0
+            per_person.append((min(1.0, max(0.0, hp)), min(1.0, max(0.0, ep))))
         # Same rule as the data engine: the sector is absent only when EVERY
         # exposure figure the contributors gave is exactly zero.
         exposure_members = [m for m in counted if m["domain"] == "exposure"]
         sector_absent = bool(exposure_members) and not idx and all(
-            vals[m["indicator_id"]]["mean"] == 0.0 for m in exposure_members)
-    else:
-        n_param = 0
+            s_[m["indicator_id"]] == 0.0 for s_ in sets.values() for m in exposure_members)
 
     # ---- combine: every contributor counts once --------------------------
+    n_param = len(per_person)
     n_idx = len(idx)
     total = n_param + n_idx
-    h = (n_param * h_p + sum(r["hazard_index"] for r in idx)) / total
-    e = (n_param * e_p + sum(r["exposure_index"] for r in idx)) / total
+    h = (sum(x for x, _ in per_person) + sum(r["hazard_index"] for r in idx)) / total
+    e = (sum(y for _, y in per_person) + sum(r["exposure_index"] for r in idx)) / total
     h, e = min(1.0, max(0.0, h)), min(1.0, max(0.0, e))
     p = h * e
     entry = "mixed" if n_param and n_idx else ("index" if n_idx else "parameters")
@@ -298,7 +335,7 @@ async def compute_track_division(conn, profile_id: int, division_id: int,
         "track": track,
         "period": "%d-%d" % (year_start, year_end),
         "entry": entry,
-        "variables": len(counted) if param_ok else 0,
+        "variables": len(counted) if n_param else 0,
         "variable_bounds": bounds,
         "baseline": baseline,
         "official_variables": official_vars,
@@ -307,14 +344,11 @@ async def compute_track_division(conn, profile_id: int, division_id: int,
         "index_contributors": n_idx,
         "sector_absent": sector_absent,
     }
-    if overridden:
-        method["overridden_parameter_contributors"] = overridden
-        method["note"] = ("parameter figures from %d contributor%s were not used: an index "
-                          "entry for this division overrides them"
-                          % (overridden, "" if overridden == 1 else "s"))
-    elif missing and idx and vals:
-        method["note"] = ("parameter figures are incomplete for the current profile, "
-                          "so only the index entries were used")
+    if not_counted:
+        method["not_counted_parameter_contributors"] = not_counted
+        method["note"] = ("figures from %d other account%s were not used: not a complete "
+                          "set for this profile, or removed from it"
+                          % (not_counted, "" if not_counted == 1 else "s"))
     await _clear()
     await conn.execute(
         """
