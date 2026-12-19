@@ -31,7 +31,12 @@ export class CoverageLegendComponent {
   readonly legend = COVERAGE_LEGEND;
   readonly bands = computed(() => bandLegendFor(this.layer()));
   readonly layerLabel = computed(() => LAYER_LABEL[this.layer()]);
-  readonly layerNote = computed(() => LAYER_NOTE[this.layer()]);
+  /** The national index rescales H x E across the country, not the province. */
+  readonly layerNote = computed(() => {
+    const note = LAYER_NOTE[this.layer()];
+    return this.indexScope() === 'national'
+      ? note.replace('within the province', 'across the country') : note;
+  });
 
   /**
    * Only the states that actually appear in the current selection. Before any
