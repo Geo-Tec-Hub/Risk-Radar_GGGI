@@ -193,6 +193,12 @@ export class MapPageComponent implements OnDestroy {
   /** Every profile of the province with scores for the period, chosen layers. */
   exportAllMaps(): void {
     const q = this.query();
+    if (this.isNational()) {
+      // NOTED-24 item 3.1: the national map series, one page per sector x hazard.
+      this.download('all', { province: 'ALL', indexScope: 'national', period: q.period,
+                             track: this.effectiveTrack() ?? q.track, layers: 'vulnerability' });
+      return;
+    }
     const layers = (['vulnerability', 'hazard'] as MapLayer[]).filter((l) => this.exportLayers()[l]);
     if (!layers.length) {
       this.exportError.set('Choose at least one layer to export.');

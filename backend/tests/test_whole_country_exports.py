@@ -82,14 +82,39 @@ def test_whole_country_data_request():
     asyncio.run(_with_conn(body))
 
 
-def test_national_map_pdf_needs_one_scope():
+def test_national_map_pdf_scope_rules():
     async def body(pool):
+        # Half a scope is refused; the community track has no national map.
         with pytest.raises(HTTPException) as e:
             await maps._national_pdf(pool, "2021-2025", "data", ["vulnerability"],
-                                     None, None, None)
+                                     "LIVESTOCK", None, None)
         assert e.value.status_code == 400
         with pytest.raises(HTTPException) as e:
             await maps._national_pdf(pool, "2021-2025", "community", ["vulnerability"],
                                      "LIVESTOCK", "BUFFALO_FARMING", "drought")
         assert e.value.status_code == 400
+    asyncio.run(_with_conn(body))
+
+
+def test_national_map_series():
+    """No sector and hazard: every national map with scores, behind a cover
+    (NOTED-24 item 3.1). Withheld scopes are left out, not printed."""
+    async def body(pool):
+        # The local scopes with a national index may all be withheld; lift
+        # that inside the rolled-back transaction so pages are printed.
+        await pool.execute("DELETE FROM national_map_setting WHERE setting = 'hidden'")
+        n = await pool.fetchval(
+            """SELECT count(*) FROM vulnerability_result
+                WHERE index_scope = 'national' AND source = 'final'
+                  AND year_start = 2021 AND year_end = 2025""")
+        if not n:
+            with pytest.raises(HTTPException) as e:
+                await maps._national_pdf(pool, "2021-2025", "final", ["vulnerability"],
+                                         None, None, None)
+            assert e.value.status_code == 404
+            return
+        r = await maps._national_pdf(pool, "2021-2025", "final", ["vulnerability"],
+                                     None, None, None)
+        assert r.body.startswith(b"%PDF")
+        assert "national_all-maps_final_2021-2025" in r.headers["content-disposition"]
     asyncio.run(_with_conn(body))

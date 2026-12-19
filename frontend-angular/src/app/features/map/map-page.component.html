@@ -30,12 +30,15 @@
           {{ exportBusy() === 'one' ? 'Preparing PDF…' : 'Export this map (PDF)' }}
         </button>
         <button type="button" class="map-page__btn map-page__btn--ghost map-page__export-toggle"
-                [disabled]="exportBusy() !== null || isNational() || !query().province || !query().period"
+                [disabled]="exportBusy() !== null || !query().period || (!isNational() && !query().province)"
                 (click)="exportPanelOpen.set(!exportPanelOpen())">
           Export all maps…
         </button>
         @if (exportPanelOpen()) {
           <span class="map-page__export-panel">
+            @if (isNational()) {
+            Every national map with scores for {{ query().period }}, {{ (effectiveTrack() ?? query().track) === 'data' ? 'official' : (effectiveTrack() ?? query().track) }} track, one page each (present exposure).
+            } @else {
             Every profile of this province with scores for {{ query().period }}, {{ (effectiveTrack() ?? query().track) === 'data' ? 'official' : (effectiveTrack() ?? query().track) }} track —
             @for (l of layers; track l) {
               <label class="map-page__check">
@@ -47,6 +50,7 @@
               <input type="checkbox" [checked]="exportLayers().hazard" (change)="toggleExportLayer('hazard', $any($event.target).checked)" />
               Hazard maps
             </label>
+            }
             <button type="button" class="map-page__btn" [disabled]="exportBusy() !== null" (click)="exportAllMaps()">
               {{ exportBusy() === 'all' ? 'Preparing PDF… (a few seconds)' : 'Download PDF' }}
             </button>
