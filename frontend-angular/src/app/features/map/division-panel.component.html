@@ -60,13 +60,13 @@
             national scores can move.
           </p>
           <label>H × E (0–1)
-            <input type="number" min="0" max="1" step="0.0001" [(ngModel)]="overrideValue" name="ovValue" />
+            <input type="number" min="0" max="1" step="0.0001" [ngModel]="overrideValue()" (ngModelChange)="overrideValue.set($event)" name="ovValue" />
           </label>
           <label>Reason (required)
-            <input type="text" maxlength="1000" [(ngModel)]="overrideNote" name="ovNote" />
+            <input type="text" maxlength="1000" [ngModel]="overrideNote()" (ngModelChange)="overrideNote.set($event)" name="ovNote" />
           </label>
           <div class="panel__override-actions">
-            <button type="button" [disabled]="overrideBusy() || overrideValue === null || overrideNote.trim().length < 3"
+            <button type="button" [disabled]="!canSaveOverride()"
                     (click)="saveOverride()">Save national H × E</button>
             @if (c.nationalOverride) {
               <button type="button" [disabled]="overrideBusy()" (click)="removeOverride()">Remove override</button>

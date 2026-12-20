@@ -68,8 +68,18 @@ export class DivisionPanelComponent {
   readonly nationalChanged = output<void>();
   readonly overrideBusy = signal(false);
   readonly overrideMsg = signal<string | null>(null);
-  overrideValue: number | null = null;
-  overrideNote = '';
+  // Signals, not plain fields: the app runs without zone.js, so a plain field
+  // changed by typing did not re-evaluate the Save button's [disabled] and it
+  // stayed greyed out (client, 20 Dec 2026).
+  readonly overrideValue = signal<number | null>(null);
+  readonly overrideNote = signal('');
+
+  /** Save is allowed once a number and a reason (3+ characters) are entered. */
+  canSaveOverride(): boolean {
+    const v = this.overrideValue();
+    return !this.overrideBusy() && v !== null && !Number.isNaN(v) &&
+      this.overrideNote().trim().length >= 3;
+  }
 
   /** The override box: national scope, Expert or Final map, scored division, admin. */
   canOverride(c: VulnerabilityComposition): boolean {
@@ -85,13 +95,14 @@ export class DivisionPanelComponent {
   }
 
   saveOverride(): void {
-    if (this.overrideValue === null || this.overrideValue < 0 || this.overrideValue > 1) {
+    const value = this.overrideValue();
+    if (value === null || Number.isNaN(value) || value < 0 || value > 1) {
       this.overrideMsg.set('Enter an H × E between 0 and 1.');
       return;
     }
     this.overrideBusy.set(true); this.overrideMsg.set(null);
-    this.api.setNationalOverride({ ...this.overrideKey(), value: this.overrideValue,
-                                   note: this.overrideNote.trim() }).subscribe({
+    this.api.setNationalOverride({ ...this.overrideKey(), value,
+                                   note: this.overrideNote().trim() }).subscribe({
       next: (r) => this.afterOverride(r.refused, 'Saved. The national maps were re-derived.'),
       error: (e) => { this.overrideBusy.set(false); this.overrideMsg.set(this.detail(e, 'Not saved.')); },
     });
@@ -108,8 +119,8 @@ export class DivisionPanelComponent {
   private afterOverride(refused: string[], ok: string): void {
     this.overrideBusy.set(false);
     this.overrideMsg.set(refused.length ? ok + ' Note: ' + refused.join('; ') : ok);
-    this.overrideValue = null;
-    this.overrideNote = '';
+    this.overrideValue.set(null);
+    this.overrideNote.set('');
     const division = this.division();
     if (division) this.loadComposition(division.ds_code, this.query(), true);
     this.nationalChanged.emit();
