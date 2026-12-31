@@ -71,7 +71,17 @@
             @if (c.nationalOverride) {
               <button type="button" [disabled]="overrideBusy()" (click)="removeOverride()">Remove override</button>
             }
+            @if (lastChange(); as u) {
+              <button type="button" [disabled]="overrideBusy()" (click)="undoOverride(u)">Undo last change</button>
+            }
           </div>
+          @if (lastChange(); as u) {
+            <p class="panel__override-hint">
+              Last changed{{ u.changedBy ? ' by ' + u.changedBy : '' }}, {{ u.changedAt | date: 'medium' }}.
+              Undo goes back to
+              {{ u.previousValue === null ? 'the calculated H × E' : (u.previousValue | number: '1.0-4') }}.
+            </p>
+          }
           @if (!canSaveOverride() && !overrideBusy()) {
             <p class="panel__override-hint">Enter an H × E between 0 and 1 and a reason of at least 3 characters to save.</p>
           }

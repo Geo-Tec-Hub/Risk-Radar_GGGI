@@ -18,7 +18,7 @@ import {
 import { AdminUser, CatalogItem, HazardType, NewVariable, RoleOption } from '../models/catalog.model';
 import { ImportBatch, ImportSummary } from '../models/import.model';
 import { ProfileScope, ProfileWeights, ProfileWeightsVersion, SaveWeightsPayload, encodeProfileScope } from '../models/profile.model';
-import { CoverageSummary, VulnerabilityComposition, VulnerabilityQuery, VulnerabilityUnit } from '../models/vulnerability.model';
+import { CoverageSummary, NationalOverrideChange, VulnerabilityComposition, VulnerabilityQuery, VulnerabilityUnit } from '../models/vulnerability.model';
 import { AssessmentForm, AssessmentPayload, AssessmentResult } from '../models/assessment.model';
 
 /** The four import pickers, by display NAME as the import tab holds them. */
@@ -76,6 +76,24 @@ export class ApiClientService {
   }): Observable<{ ok: boolean; refused: string[] }> {
     return this.http.delete<{ ok: boolean; refused: string[] }>(
       `${this.base}/national-overrides`, { body, withCredentials: true });
+  }
+
+  /** GET /national-overrides/last-change -- the change Undo would reverse, or null. */
+  getLastNationalChange(key: {
+    sector: string; subsector?: string | null; hazard: string; period: string; dsCode: string;
+  }): Observable<NationalOverrideChange | null> {
+    return this.http.get<NationalOverrideChange | null>(
+      `${this.base}/national-overrides/last-change`,
+      { params: toHttpParams({ ...key, subsector: key.subsector ?? undefined }), withCredentials: true });
+  }
+
+  /** POST /national-overrides/undo -- back to what the division had before that change. */
+  undoNationalOverride(body: {
+    sector: string; subsector?: string | null; hazard: string; period: string;
+    dsCode: string; changeId: number;
+  }): Observable<{ ok: boolean; refused: string[] }> {
+    return this.http.post<{ ok: boolean; refused: string[] }>(
+      `${this.base}/national-overrides/undo`, body, WITH_CREDENTIALS);
   }
 
   /** GET /vulnerability -- results for the current filter selection. */
