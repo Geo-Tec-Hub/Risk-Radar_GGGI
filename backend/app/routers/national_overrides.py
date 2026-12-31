@@ -5,6 +5,9 @@ National H x E override -- client NOTED-22/23 item 4 (owner, Dec 2026).
                                    the overrides of one scope and period (admin)
     PUT    /api/national-overrides  set one division's national H x E (admin)
     DELETE /api/national-overrides  remove it again                  (admin)
+    GET    /api/national-overrides/last-change?...&dsCode=
+                                   the change Undo would reverse     (admin)
+    POST   /api/national-overrides/undo  reverse that change         (admin)
 
 The national map rescales each division's provincial H x E across the whole
 country. For some scopes that does not match earlier findings (the client's
@@ -14,6 +17,10 @@ provincial product in the national computation only (engine/national.py,
 Expert and Final bases); the provincial maps and their calculations never read
 it. Every write re-derives that scope's Expert and Final national maps at once,
 so the map shows the change without a separate "Compute national index".
+
+Undo (client, 31 Dec 2026): each save or removal first records what it replaces
+in national_override_history. Undo restores the newest change not yet undone;
+pressing it again steps back one more.
 """
 
 from __future__ import annotations
@@ -60,6 +67,20 @@ class NationalOverrideKey(BaseModel):
     dsCode: str
 
 
+class NationalOverrideUndo(NationalOverrideKey):
+    # The change the administrator was shown. If another one has been made
+    # since, undo is refused instead of reversing something they never saw.
+    changeId: int
+
+
+class NationalOverrideChange(BaseModel):
+    id: int
+    previousValue: Optional[float]   # None: the calculated H x E was in use
+    previousNote: Optional[str]
+    changedBy: Optional[str]
+    changedAt: str
+
+
 class NationalOverrideResult(BaseModel):
     ok: bool
     refused: list[str] = []
@@ -95,6 +116,48 @@ async def _refresh(conn, sc: dict, y0: int, y1: int) -> list[str]:
     return refused
 
 
+async def _lock_division(conn, ds_code: str) -> int:
+    """The division's id, locked until the transaction ends: two changes to one
+    division must not both record the same previous value."""
+    div = await conn.fetchval(
+        "SELECT id FROM ds_division WHERE code = $1 FOR NO KEY UPDATE", ds_code.upper())
+    if div is None:
+        raise HTTPException(404, "no DS division %r" % ds_code)
+    return div
+
+
+# One division's override, or its history, in one scope and period.
+_KEY = """ds_division_id = $1 AND sector_id = $2 AND subsector_id IS NOT DISTINCT FROM $3
+          AND hazard_type_id = $4 AND year_start = $5 AND year_end = $6"""
+
+
+def _key(div: int, sc: dict, y0: int, y1: int) -> tuple:
+    return div, sc["sector_id"], sc["subsector_id"], sc["hazard_type_id"], y0, y1
+
+
+async def _current(conn, key: tuple):
+    return await conn.fetchrow(
+        "SELECT raw_product, note, set_by, set_at FROM national_override WHERE " + _KEY, *key)
+
+
+async def _record(conn, key: tuple, prev, user_id: int) -> None:
+    """Keep what is about to be replaced (prev is None: nothing was set)."""
+    await conn.execute(
+        """INSERT INTO national_override_history (ds_division_id, sector_id, subsector_id,
+               hazard_type_id, year_start, year_end, prev_value, prev_note, prev_set_by,
+               prev_set_at, changed_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)""",
+        *key, *(tuple(prev) if prev else (None,) * 4), user_id)
+
+
+async def _last_change(conn, key: tuple):
+    return await conn.fetchrow(
+        """SELECT h.id, h.prev_value, h.prev_note, h.prev_set_by, h.prev_set_at,
+                  h.changed_at, u.full_name
+             FROM national_override_history h LEFT JOIN app_user u ON u.id = h.changed_by
+            WHERE """ + _KEY + " AND h.undone_at IS NULL ORDER BY h.id DESC LIMIT 1", *key)
+
+
 @router.get("", response_model=list[NationalOverride])
 async def list_overrides(
     sector: str, hazard: str, period: str = Query(..., pattern=r"^\d{4}-\d{4}$"),
@@ -126,11 +189,12 @@ async def set_override(body: NationalOverrideIn, pool: asyncpg.Pool = Depends(db
     y0, y1 = _years(body.period)
     async with pool.acquire() as conn:
         sc = await _scope(conn, body.sector, body.subsector, body.hazard)
-        div = await conn.fetchval("SELECT id FROM ds_division WHERE code = $1",
-                                  body.dsCode.upper())
-        if div is None:
-            raise HTTPException(404, "no DS division %r" % body.dsCode)
         async with conn.transaction():
+            key = _key(await _lock_division(conn, body.dsCode), sc, y0, y1)
+            prev = await _current(conn, key)
+            # Saving the same thing twice is not a change to undo.
+            if prev is None or (prev["raw_product"], prev["note"]) != (body.value, body.note.strip()):
+                await _record(conn, key, prev, user.id)
             await conn.execute(
                 """INSERT INTO national_override (ds_division_id, sector_id, subsector_id,
                        hazard_type_id, year_start, year_end, raw_product, note, set_by)
@@ -139,8 +203,7 @@ async def set_override(body: NationalOverrideIn, pool: asyncpg.Pool = Depends(db
                                 hazard_type_id, year_start, year_end)
                    DO UPDATE SET raw_product = EXCLUDED.raw_product, note = EXCLUDED.note,
                                  set_by = EXCLUDED.set_by, set_at = now()""",
-                div, sc["sector_id"], sc["subsector_id"], sc["hazard_type_id"], y0, y1,
-                body.value, body.note.strip(), user.id)
+                *key, body.value, body.note.strip(), user.id)
             refused = await _refresh(conn, sc, y0, y1)
     return NationalOverrideResult(ok=True, refused=refused)
 
@@ -152,14 +215,61 @@ async def remove_override(body: NationalOverrideKey, pool: asyncpg.Pool = Depend
     async with pool.acquire() as conn:
         sc = await _scope(conn, body.sector, body.subsector, body.hazard)
         async with conn.transaction():
-            n = await conn.execute(
-                """DELETE FROM national_override o USING ds_division d
-                    WHERE d.id = o.ds_division_id AND d.code = $1
-                      AND o.sector_id = $2 AND o.subsector_id IS NOT DISTINCT FROM $3
-                      AND o.hazard_type_id = $4 AND o.year_start = $5 AND o.year_end = $6""",
-                body.dsCode.upper(), sc["sector_id"], sc["subsector_id"],
-                sc["hazard_type_id"], y0, y1)
-            if n.split()[-1] == "0":
+            key = _key(await _lock_division(conn, body.dsCode), sc, y0, y1)
+            prev = await _current(conn, key)
+            if prev is None:
                 raise HTTPException(404, "no override for that division")
+            await _record(conn, key, prev, user.id)
+            await conn.execute("DELETE FROM national_override WHERE " + _KEY, *key)
+            refused = await _refresh(conn, sc, y0, y1)
+    return NationalOverrideResult(ok=True, refused=refused)
+
+
+@router.get("/last-change", response_model=Optional[NationalOverrideChange])
+async def last_change(
+    sector: str, hazard: str, dsCode: str,
+    period: str = Query(..., pattern=r"^\d{4}-\d{4}$"), subsector: Optional[str] = None,
+    pool: asyncpg.Pool = Depends(db), user: CurrentUser = Depends(require_admin),
+) -> Optional[NationalOverrideChange]:
+    """The change Undo would reverse for one division, or null if there is none."""
+    y0, y1 = _years(period)
+    async with pool.acquire() as conn:
+        sc = await _scope(conn, sector, subsector, hazard)
+        div = await conn.fetchval("SELECT id FROM ds_division WHERE code = $1", dsCode.upper())
+        if div is None:
+            raise HTTPException(404, "no DS division %r" % dsCode)
+        h = await _last_change(conn, _key(div, sc, y0, y1))
+    if h is None:
+        return None
+    return NationalOverrideChange(
+        id=h["id"], previousValue=h["prev_value"], previousNote=h["prev_note"],
+        changedBy=h["full_name"], changedAt=h["changed_at"].isoformat())
+
+
+@router.post("/undo", response_model=NationalOverrideResult)
+async def undo_override(body: NationalOverrideUndo, pool: asyncpg.Pool = Depends(db),
+                        user: CurrentUser = Depends(require_admin)) -> NationalOverrideResult:
+    y0, y1 = _years(body.period)
+    async with pool.acquire() as conn:
+        sc = await _scope(conn, body.sector, body.subsector, body.hazard)
+        async with conn.transaction():
+            key = _key(await _lock_division(conn, body.dsCode), sc, y0, y1)
+            h = await _last_change(conn, key)
+            if h is None:
+                raise HTTPException(404, "there is no change to undo for that division")
+            if h["id"] != body.changeId:
+                raise HTTPException(409, "This value was changed again in the meantime. "
+                                         "Check the current value, then undo.")
+            await conn.execute("DELETE FROM national_override WHERE " + _KEY, *key)
+            if h["prev_value"] is not None:
+                # Back exactly as it was, with its own author and date.
+                await conn.execute(
+                    """INSERT INTO national_override (ds_division_id, sector_id, subsector_id,
+                           hazard_type_id, year_start, year_end, raw_product, note, set_by, set_at)
+                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)""",
+                    *key, h["prev_value"], h["prev_note"], h["prev_set_by"], h["prev_set_at"])
+            await conn.execute(
+                "UPDATE national_override_history SET undone_at = now(), undone_by = $2 WHERE id = $1",
+                h["id"], user.id)
             refused = await _refresh(conn, sc, y0, y1)
     return NationalOverrideResult(ok=True, refused=refused)

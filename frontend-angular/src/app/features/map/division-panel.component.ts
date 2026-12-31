@@ -7,7 +7,7 @@ import { ApiClientService } from '../../core/services/api-client.service';
 import { withViewTimeout } from '../../core/services/view-request';
 import { ApiError } from '../../core/models/api-error.model';
 import { DsDivisionProperties } from '../../core/models/ds-division.model';
-import { VulnerabilityComposition, VulnerabilityQuery } from '../../core/models/vulnerability.model';
+import { NationalOverrideChange, VulnerabilityComposition, VulnerabilityQuery } from '../../core/models/vulnerability.model';
 import { AssessmentResult } from '../../core/models/assessment.model';
 import { AuthService } from '../../core/services/auth.service';
 import { AssessmentFormComponent } from './assessment-form.component';
@@ -43,6 +43,7 @@ export class DivisionPanelComponent {
   /** Cancelled when a newer composition is requested, so a slow earlier one
    * cannot overwrite a later selection's panel (QA 26 Sep 2026). */
   private request?: Subscription;
+  private lastChangeRequest?: Subscription;
 
   constructor() {
     effect(() => {
@@ -73,6 +74,8 @@ export class DivisionPanelComponent {
   // stayed greyed out (client, 20 Dec 2026).
   readonly overrideValue = signal<number | null>(null);
   readonly overrideNote = signal('');
+  /** The change Undo would reverse; null when there is nothing to undo. */
+  readonly lastChange = signal<NationalOverrideChange | null>(null);
 
   /** Save is allowed once a number and a reason (3+ characters) are entered. */
   canSaveOverride(): boolean {
@@ -116,6 +119,31 @@ export class DivisionPanelComponent {
     });
   }
 
+  undoOverride(change: NationalOverrideChange): void {
+    this.overrideBusy.set(true); this.overrideMsg.set(null);
+    this.api.undoNationalOverride({ ...this.overrideKey(), changeId: change.id }).subscribe({
+      next: (r) => this.afterOverride(r.refused, change.previousValue === null
+        ? 'Undone. The calculated H × E is used again.'
+        : `Undone. H × E is back to ${change.previousValue}.`),
+      error: (e) => {
+        this.overrideBusy.set(false);
+        this.overrideMsg.set(this.detail(e, 'Not undone.'));
+        // Someone else may have changed it: show the current value and change.
+        const division = this.division();
+        if (division) this.loadComposition(division.ds_code, this.query(), true);
+      },
+    });
+  }
+
+  /** Read quietly: without it the Undo button is simply not offered. */
+  private loadLastChange(c: VulnerabilityComposition): void {
+    if (!this.canOverride(c)) return;
+    this.lastChangeRequest = this.api.getLastNationalChange(this.overrideKey()).subscribe({
+      next: (change) => this.lastChange.set(change),
+      error: () => this.lastChange.set(null),
+    });
+  }
+
   private afterOverride(refused: string[], ok: string): void {
     this.overrideBusy.set(false);
     this.overrideMsg.set(refused.length ? ok + ' Note: ' + refused.join('; ') : ok);
@@ -154,12 +182,15 @@ export class DivisionPanelComponent {
     }
     this.error.set(null);
     this.request?.unsubscribe();
+    this.lastChangeRequest?.unsubscribe();
+    this.lastChange.set(null);
     this.request = this.api.getVulnerabilityComposition(dsCode, query)
       .pipe(withViewTimeout())
       .subscribe({
       next: (composition) => {
         this.composition.set(composition);
         this.loading.set(false);
+        this.loadLastChange(composition);
       },
       error: (err: ApiError) => {
         this.error.set(err.message);
