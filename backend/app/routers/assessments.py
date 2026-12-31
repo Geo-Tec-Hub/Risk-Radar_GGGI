@@ -362,6 +362,25 @@ async def save(
     return await apply_save(pool, body, user)
 
 
+async def _members_shared(conn, prof) -> list:
+    """Every variable the profile carries (indicator_id, code), and whether
+    another active profile of the same province also uses it (`shared`)."""
+    return await conn.fetch(
+        """SELECT pi.indicator_id, ic.code,
+                  EXISTS (SELECT 1 FROM profile_indicator o
+                            JOIN vulnerability_profile ov ON ov.id = o.profile_id
+                           WHERE o.indicator_id = pi.indicator_id AND ov.is_active
+                             AND ov.province_id = $2
+                             AND NOT (ov.sector_id = $3
+                                      AND ov.subsector_id IS NOT DISTINCT FROM $4
+                                      AND ov.hazard_type_id = $5)) AS shared
+             FROM profile_indicator pi
+             JOIN indicator_catalog ic ON ic.id = pi.indicator_id
+            WHERE pi.profile_id = $1""",
+        prof["id"], prof["province_id"], prof["sector_id"], prof["subsector_id"],
+        prof["hazard_type_id"])
+
+
 async def apply_save(pool, body: AssessmentIn, user: CurrentUser) -> AssessmentOut:
     """The save itself -- called directly for administrators, and on approval
     for everyone else (routers/approvals.py), as the person who submitted it."""
@@ -379,11 +398,15 @@ async def apply_save(pool, body: AssessmentIn, user: CurrentUser) -> AssessmentO
               JOIN indicator_catalog ic ON ic.id = pi.indicator_id
              WHERE pi.profile_id = $1 AND pi.consensus IN ('agreed', 'contested')
             """, prof["id"])}
-        # Every variable the profile carries, so switching to index mode clears
-        # all of this person's parameter figures for the scope, not only the
-        # weighted ones.
-        all_member_ids = [r["indicator_id"] for r in await conn.fetch(
-            "SELECT indicator_id FROM profile_indicator WHERE profile_id = $1", prof["id"])]
+        # Switching to index mode clears this person's parameter figures for the
+        # scope -- but only variables NO other active profile of the province
+        # uses, the same rule as Remove. Shared figures belong to the other maps
+        # too: deleting them left e.g. Irrigation Drought incomplete, and so
+        # unassessed, after an index save on Irrigation Flood (NOTED-26). Kept
+        # figures are not scored here: a person with an index entry is counted
+        # by that entry alone (engine/track.py).
+        own_ids = [m["indicator_id"] for m in await _members_shared(conn, prof)
+                   if not m["shared"]]
         note = ("entered on the map" + (": " + body.note.strip() if body.note else ""))
 
         if body.mode == "index":
@@ -405,7 +428,7 @@ async def apply_save(pool, body: AssessmentIn, user: CurrentUser) -> AssessmentO
                      WHERE ds_division_id = $1 AND source = $2::source_type AND user_id = $3
                        AND indicator_id = ANY($4::bigint[])
                        AND year_start = $5 AND year_end = $6 AND scenario_id IS NULL
-                    """, div["id"], body.track, user.id, all_member_ids, y0, y1)
+                    """, div["id"], body.track, user.id, own_ids, y0, y1)
                 await conn.execute(
                     """
                     DELETE FROM track_index_entry
@@ -592,20 +615,7 @@ async def apply_remove(pool, body: "RemoveIn", user: CurrentUser) -> "RemoveOut"
             div_ids = [r["id"] for r in await conn.fetch(
                 "SELECT id FROM ds_division WHERE province_id = $1", prof["province_id"])]
 
-        members = await conn.fetch(
-            """SELECT pi.indicator_id, ic.code,
-                      EXISTS (SELECT 1 FROM profile_indicator o
-                                JOIN vulnerability_profile ov ON ov.id = o.profile_id
-                               WHERE o.indicator_id = pi.indicator_id AND ov.is_active
-                                 AND ov.province_id = $2
-                                 AND NOT (ov.sector_id = $3
-                                          AND ov.subsector_id IS NOT DISTINCT FROM $4
-                                          AND ov.hazard_type_id = $5)) AS shared
-                 FROM profile_indicator pi
-                 JOIN indicator_catalog ic ON ic.id = pi.indicator_id
-                WHERE pi.profile_id = $1""",
-            prof["id"], prof["province_id"], prof["sector_id"], prof["subsector_id"],
-            prof["hazard_type_id"])
+        members = await _members_shared(conn, prof)
         own = [m["indicator_id"] for m in members if not m["shared"]]
         shared = sorted(m["code"] for m in members if m["shared"])
         note = "removed by %s%s" % (user.full_name or user.email,
