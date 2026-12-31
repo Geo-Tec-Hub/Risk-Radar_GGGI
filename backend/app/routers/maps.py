@@ -25,7 +25,7 @@ import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
 from app.deps import db
-from app.maps.layers import LAYERS, TITLES, hazard_rank_states, layer_value
+from app.maps.layers import LAYERS, RANK_KEY, TITLES, hazard_rank_states, layer_value
 from app.routers.vulnerability import results as vulnerability_results
 
 router = APIRouter(prefix="/maps", tags=["maps"])
@@ -213,20 +213,35 @@ async def _national_pdf(pool, period: str, track: str, wanted: list[str],
     national map SERIES -- every national scope with scores, one page each,
     behind a cover (client NOTED-22/23 item 6, NOTED-24 item 3.1).
 
+    With "hazard" among the layers the series opens with the whole-country
+    drought, flood and landslide hazard maps (client request, 31 Dec 2026).
+    layers=hazard alone prints only those, or just one when `hazard` is given:
+    a hazard map belongs to no sector, track or period (NOTED-10).
+
     Each page comes from the SAME function the national map calls
     (routers/vulnerability.results), so a withheld scope is left out here too
     and labelled provinces print as not assessed / not applicable."""
     from app.engine.national import national_scopes
     from app.maps.pdf import TRACK_LABEL, PageSpec, load_divisions, render
-    if track == "community":
+    hazard_only = wanted == ["hazard"]
+    if track == "community" and not hazard_only:
         raise HTTPException(400, "there is no national map for the community track")
-    single = bool(sector and hazard)
-    if (sector or hazard) and not single:
+    single = bool(sector and hazard) and not hazard_only
+    if (sector or hazard) and not single and not hazard_only:
         raise HTTPException(400, "the national map PDF is one sector and hazard (give "
                                  "both), or the whole series (give neither)")
     async with pool.acquire() as conn:
         divisions = await load_divisions(conn, None)
-        if single:
+        hazards = []
+        if "hazard" in wanted and not single:
+            hazards = [h for h in await conn.fetch("SELECT code, name FROM hazard_type ORDER BY name")
+                       if h["code"] in RANK_KEY
+                       and (not hazard or h["code"] == hazard.lower())]
+            if hazard and not hazards:
+                raise HTTPException(404, "no hazard %r" % hazard)
+        if hazard_only:
+            scopes = []
+        elif single:
             scopes = [dict(sector=sector.upper(), subsector=subsector.upper() if subsector
                            else None, hazard=hazard.lower())]
         else:
@@ -241,7 +256,23 @@ async def _national_pdf(pool, period: str, track: str, wanted: list[str],
             sc["what"] = _label(names["sector"], names["subsector"]) if names else sc["sector"]
             sc["hz"] = names["hazard"] if names else sc["hazard"]
 
+    one_page = single or (hazard_only and bool(hazard))
     pages, contents, excluded = [], [], []
+    for h in hazards:
+        spec = PageSpec(
+            layer="hazard",
+            title="Hazard - %s (national)" % h["name"],
+            subtitle="Sri Lanka  |  hazard maps supplied for the provinces",
+            profile_line="Overall %s hazard rank of each DS division, 1 (lowest) to 4 "
+                         "(highest). Not sector-specific." % h["name"].lower(),
+            province="Sri Lanka", scope="national")
+        spec.states = hazard_rank_states([d.code for d in divisions], h["code"])
+        if not any(s == "assessed" for s, _ in spec.states.values()):
+            excluded.append("hazard map - %s" % h["name"])
+            continue
+        contents.append(("Hazard - %s" % h["name"], "H %d" % (len(pages) + 2)))
+        pages.append(spec)
+    n_hazard = len(pages)
     for sc in scopes:
         try:
             units = await vulnerability_results(
@@ -271,25 +302,37 @@ async def _national_pdf(pool, period: str, track: str, wanted: list[str],
                                                 u.exposureIndex, "vulnerability")
         contents.append(("%s - %s" % (sc["what"], sc["hz"]), "P %d" % (len(pages) + 2)))
         pages.append(spec)
-    if not pages:
+    if not pages and hazard_only:
+        raise HTTPException(404, "no hazard map has been supplied yet")
+    if len(pages) == n_hazard and not hazard_only:
         raise HTTPException(404, "no national map has scores for %s yet - compute the "
                                  "national index first" % period)
     cover = None
-    if not single:
-        cover = dict(
-            title="Climatica national map series - Sri Lanka",
-            lines=["Period %s  |  %s national maps  |  present exposure"
-                   % (period, TRACK_LABEL.get(track, track)),
-                   "%d map page(s), one per sector and hazard." % len(pages),
-                   "National index: H x E rescaled 0-1 across the whole country, so it is "
-                   "comparable across provinces (unlike the provincial maps).",
-                   "Maps withheld for now, or not computed, are listed below."],
-            contents=contents, excluded=excluded)
+    if not one_page:
+        lines = ["Hazard maps of the whole country" if hazard_only else
+                 "Period %s  |  %s national maps  |  %spresent exposure"
+                 % (period, TRACK_LABEL.get(track, track), "hazard, " if n_hazard else "")]
+        n_sector = len(pages) - n_hazard
+        counts = []
+        if n_hazard:
+            counts.append("%d hazard map(s), the same for every sector" % n_hazard)
+        if n_sector:
+            counts.append("%d present exposure map(s), one per sector and hazard" % n_sector)
+        lines.append("%d map page(s): %s." % (len(pages), "; ".join(counts)))
+        if n_sector:
+            lines += ["National index: H x E rescaled 0-1 across the whole country, so it is "
+                      "comparable across provinces (unlike the provincial maps).",
+                      "Maps withheld for now, or not computed, are listed below."]
+        lines.append("Contents give the page of each map: H = hazard, P = present exposure.")
+        cover = dict(title="Climatica national map series - Sri Lanka", lines=lines,
+                     contents=contents, excluded=excluded)
     body = render(pages, divisions, cover=cover)
     if single:
         name = "Climatica_national_%s%s_%s_%s_%s.pdf" % (
             sector.upper(), ("-" + subsector.upper()) if subsector else "", hazard.lower(),
             track, period)
+    elif hazard_only:
+        name = "Climatica_national_hazard_%s.pdf" % (hazard.lower() if hazard else "all-maps")
     else:
         name = "Climatica_national_all-maps_%s_%s.pdf" % (track, period)
     return Response(content=body, media_type="application/pdf",
