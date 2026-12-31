@@ -11,6 +11,9 @@
         Score composition unavailable: {{ message }}
       </p>
     } @else if (composition(); as c) {
+      @if (isNationalExpert()) {
+        <app-national-entry [dsCode]="d.ds_code" [query]="query()" [composition]="c" (changed)="onNationalEntryChanged()" />
+      } @else {
       <p class="panel__scope-note">
         @if (query().indexScope === 'national') {
           National index — H and E are this division's provincial values; H × E is
@@ -43,10 +46,17 @@
         <dd>{{ c.lastUpdated ? (c.lastUpdated | date: 'medium') : '—' }}</dd>
       </dl>
 
+      @if (c.nationalExperts; as n) {
+        <p class="panel__status">
+          National index entered by {{ n.count }} expert{{ n.count === 1 ? '' : 's' }}: {{ n.value | number: '1.0-4' }}{{ n.count === 1 ? '' : ' on average' }}{{ n.calculated === null ? '' : ' (calculated ' + (n.calculated | number: '1.0-4') + ')' }}.
+          The provincial maps still use the calculated value.
+        </p>
+      }
+      }
+
       @if (c.nationalOverride; as o) {
         <p class="panel__status">
-          H × E set by the administrator for the national map: {{ o.value | number: '1.0-4' }}
-          (calculated {{ o.calculated | number: '1.0-4' }}). Reason: {{ o.note }}.
+          H × E set by the administrator for the national map: {{ o.value | number: '1.0-4' }}{{ o.calculated === null || isNationalExpert() ? '' : ' (calculated ' + (o.calculated | number: '1.0-4') + ')' }}. Reason: {{ o.note }}.
           The provincial maps still use the calculated value.
         </p>
       }
@@ -89,6 +99,7 @@
         </div>
       }
 
+      @if (!isNationalExpert()) {
       <!-- On the expert/community track, before this division has a score, the
            entry form below lists the same variables with an input each - show
            them once, not twice. -->
@@ -186,6 +197,8 @@
           column across divisions in different provinces.
         }
       </p>
+
+      }
 
       @if (query().track === 'data' && canContribute(); as t) {
         <p class="panel__scope-note">

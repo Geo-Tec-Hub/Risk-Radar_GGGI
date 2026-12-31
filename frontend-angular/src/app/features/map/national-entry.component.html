@@ -1,0 +1,83 @@
+@let c = composition();
+<dl class="panel__composition">
+  <dt>National index value</dt>
+  <dd>{{ c.rawIndex === null ? 'no value yet' : (c.rawIndex | number: '1.0-4') }}</dd>
+  @if (category(); as cat) {
+    <dt>Category on the map</dt>
+    <dd>{{ cat }}</dd>
+  }
+  <dt>Experts</dt>
+  <dd>{{ info()?.experts ?? '—' }}</dd>
+  <dt>Period</dt>
+  <dd>{{ c.period }}</dd>
+</dl>
+
+@if (c.rawIndex !== null && !c.nationalOverride) {
+  <p class="panel__scope-note">
+    @if (c.nationalExperts; as n) {
+      {{ n.count === 1 ? 'Entered by one expert.' : 'The average of ' + n.count + ' experts.' }}
+    } @else {
+      No expert has entered a national value yet, so this one is calculated from the provincial scores.
+    }
+    The category compares it with every division in Sri Lanka.
+  </p>
+}
+@if (infoError()) {
+  <p class="panel__status panel__status--error" role="alert">The experts' entries could not be loaded.</p>
+}
+
+@if (info(); as i) {
+  @if (i.entries && i.entries.length > 0) {
+    <details class="ne__who">
+      <summary>Who entered values ({{ i.entries.length }})</summary>
+      <ul>
+        @for (e of i.entries; track $index) {
+          <li>
+            <strong>{{ e.name }}</strong>: {{ e.value | number: '1.0-4' }}
+            <span class="ne__when">{{ e.enteredAt | date: 'mediumDate' }} · {{ e.note }}</span>
+          </li>
+        }
+      </ul>
+    </details>
+  }
+
+  @if (i.canEnter) {
+    <div class="panel__override">
+      <h4 class="panel__block-title">Your national index value</h4>
+      @if (i.mine; as m) {
+        <p class="panel__status">You entered {{ m.value | number: '1.0-4' }} on {{ m.enteredAt | date: 'mediumDate' }}.</p>
+      }
+      @if (i.waiting; as w) {
+        <p class="panel__status">
+          {{ w.value === null ? 'Your undo' : 'Your value ' + (w.value | number: '1.0-4') }} is waiting for the
+          provincial administrator's approval. A new one replaces it.
+        </p>
+      }
+      <label>Index value, H × E (0–1)
+        <input type="number" min="0" max="1" step="0.0001" name="neValue" [ngModel]="value()" (ngModelChange)="value.set($event)" />
+      </label>
+      <label>Reason (required)
+        <input type="text" maxlength="1000" name="neNote" [ngModel]="note()" (ngModelChange)="note.set($event)" />
+      </label>
+      <div class="panel__override-actions">
+        <button type="button" [disabled]="!canSave()" (click)="save()">{{ i.needsApproval ? 'Send for approval' : 'Save value' }}</button>
+        @if (i.waiting) {
+          <button type="button" [disabled]="busy()" (click)="withdraw()">Withdraw request</button>
+        } @else if (i.mine) {
+          <button type="button" [disabled]="busy()" (click)="undo(i.mine.id)">Undo my last value</button>
+        }
+      </div>
+      @if (i.mine && !i.waiting) {
+        <p class="panel__override-hint">
+          Undo {{ i.mine.previousValue === null ? 'removes your value' : 'goes back to ' + (i.mine.previousValue | number: '1.0-4') }}.
+        </p>
+      }
+      @if (!canSave() && !busy()) {
+        <p class="panel__override-hint">Enter a value between 0 and 1 and a reason of at least 3 characters.</p>
+      }
+    </div>
+  } @else if (i.reason) {
+    <p class="panel__override-hint">{{ i.reason }}</p>
+  }
+  @if (message(); as msg) { <p class="panel__status" role="status">{{ msg }}</p> }
+}

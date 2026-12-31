@@ -132,6 +132,14 @@ async def _apply(pool, c, submitter: CurrentUser) -> str:
         from app.routers.assessments import apply_restore
         await apply_restore(pool, int(payload["history_id"]), submitter)
         return "previous version restored"
+    if kind in ("national_entry", "national_entry_undo"):
+        from app.routers.national_entries import (
+            NationalEntryIn, NationalEntryUndo, apply_entry, apply_undo)
+        if kind == "national_entry":
+            refused = await apply_entry(pool, NationalEntryIn(**payload), submitter)
+        else:
+            refused = await apply_undo(pool, NationalEntryUndo(**payload), submitter)
+        return "applied to the national maps" + ("; " + "; ".join(refused) if refused else "")
     if kind == "import_load":
         from app.routers.imports import _parse_edits, run_bytes
         scope = tuple(payload["scope"]) if payload.get("scope") else None
