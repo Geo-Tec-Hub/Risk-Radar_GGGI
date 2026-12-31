@@ -24,8 +24,8 @@
          instead of taking a full-width row above it. -->
       <div class="map-page__toolbar">
         <button type="button" class="map-page__btn"
-                [disabled]="exportBusy() !== null || (isNational() && !hazardMap() ? !query().sector || !query().hazard : !query().province || (!hazardMap() && !isComplete()))"
-                [title]="isNational() && !hazardMap() ? 'The national map of this sector and hazard, as a PDF' : !query().province ? 'Choose a province to export its map' : ''"
+                [disabled]="exportBusy() !== null || !query().period || (!hazardMap() && !isComplete())"
+                [title]="hazardMap() ? 'The hazard map on screen, as a PDF' : !isComplete() ? 'Choose a map to export' : isNational() ? 'The national map of this sector and hazard, as a PDF' : ''"
                 (click)="exportThisMap()">
           {{ exportBusy() === 'one' ? 'Preparing PDF…' : 'Export this map (PDF)' }}
         </button>
@@ -37,9 +37,10 @@
         @if (exportPanelOpen()) {
           <span class="map-page__export-panel">
             @if (isNational()) {
-            Every national map with scores for {{ query().period }}, {{ (effectiveTrack() ?? query().track) === 'data' ? 'official' : (effectiveTrack() ?? query().track) }} track, one page each (present exposure).
+            Every national map with scores for {{ query().period }}, {{ (effectiveTrack() ?? query().track) === 'data' ? 'official' : (effectiveTrack() ?? query().track) }} track, one page each —
             } @else {
             Every profile of this province with scores for {{ query().period }}, {{ (effectiveTrack() ?? query().track) === 'data' ? 'official' : (effectiveTrack() ?? query().track) }} track —
+            }
             @for (l of layers; track l) {
               <label class="map-page__check">
                 <input type="checkbox" [checked]="exportLayers()[l]" (change)="toggleExportLayer(l, $any($event.target).checked)" />
@@ -48,9 +49,8 @@
             }
             <label class="map-page__check">
               <input type="checkbox" [checked]="exportLayers().hazard" (change)="toggleExportLayer('hazard', $any($event.target).checked)" />
-              Hazard maps
+              Hazard maps (drought, flood, landslide)
             </label>
-            }
             <button type="button" class="map-page__btn" [disabled]="exportBusy() !== null" (click)="exportAllMaps()">
               {{ exportBusy() === 'all' ? 'Preparing PDF… (a few seconds)' : 'Download PDF' }}
             </button>
