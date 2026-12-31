@@ -108,6 +108,28 @@ async def national_overrides(conn, sc: dict, year_start: int, year_end: int
             for r in rows}
 
 
+async def expert_values(conn, sc: dict, year_start: int, year_end: int) -> dict[int, dict]:
+    """division id -> {value, count, province_id}: the mean over the experts who
+    entered a national H x E for it, one vote each. Empty before the table exists."""
+    try:
+        rows = await conn.fetch(
+            """SELECT c.ds_division_id, avg(c.value)::float8 AS value, count(*)::int AS n,
+                      d.province_id
+                 FROM (SELECT DISTINCT ON (ds_division_id, user_id) ds_division_id, value
+                         FROM national_expert_entry
+                        WHERE sector_id = $1 AND subsector_id IS NOT DISTINCT FROM $2
+                          AND hazard_type_id = $3 AND year_start = $4 AND year_end = $5
+                          AND undone_at IS NULL
+                        ORDER BY ds_division_id, user_id, id DESC) c
+                 JOIN ds_division d ON d.id = c.ds_division_id
+                GROUP BY c.ds_division_id, d.province_id""",
+            sc["sector_id"], sc["subsector_id"], sc["hazard_type_id"], year_start, year_end)
+    except asyncpg.UndefinedTableError:
+        return {}
+    return {r["ds_division_id"]: {"value": r["value"], "count": r["n"],
+                                  "province_id": r["province_id"]} for r in rows}
+
+
 async def compute_national(conn, sc: dict, year_start: int, year_end: int,
                            basis: str = "final") -> NationalResult | NationalRefusal:
     """National index for one scope, on one basis (client NOTED-19 item 5 and
@@ -124,6 +146,10 @@ async def compute_national(conn, sc: dict, year_start: int, year_end: int,
               on this map; refused only if nobody has any.
       final   per division: the expert score where there is one, otherwise the
               official one. Refused if a province has neither anywhere.
+
+    On expert and final, the mean of the experts' own national H x E replaces the
+    calculated one, and puts a division on the map that has no provincial score
+    (its H and E are then empty). An administrator's H x E replaces either.
 
     Stored with source = basis ('final' is its own value of source_type) and
     method.track per division, so the panel can explain a final score."""
@@ -152,6 +178,8 @@ async def compute_national(conn, sc: dict, year_start: int, year_end: int,
     rows: list[tuple] = []          # (profile, division id, h, e, product, absent, track)
     used: dict[str, str] = {}
     missing: list[str] = []
+    entered = (await expert_values(conn, sc, year_start, year_end)
+               if basis in ("expert", "final") else {})
     for p in profiles:
         by_div: dict[int, tuple] = {}
         if basis in ("expert", "final"):
@@ -160,10 +188,17 @@ async def compute_national(conn, sc: dict, year_start: int, year_end: int,
         if basis in ("data", "final"):
             for r in await provincial(p["id"], "data"):
                 by_div.setdefault(r["ds_division_id"], (r, "data"))
-        if not by_div:
+        # Divisions scored only by their experts' national value.
+        only_entered = [(p, d, None, None, x["value"], False, "expert")
+                        for d, x in entered.items()
+                        if x["province_id"] == p["province_id"] and d not in by_div]
+        rows += only_entered
+        if only_entered:
+            used[p["province"]] = _BASE_LABEL["expert"]
+        if not by_div and not only_entered:
             missing.append(p["province"])
             continue
-        tracks = {t for _, t in by_div.values()}
+        tracks = {t for _, t in by_div.values()} | ({"expert"} if only_entered else set())
         used[p["province"]] = " + ".join(_BASE_LABEL[t] for t in ("expert", "data") if t in tracks)
         for d, (r, t) in by_div.items():
             m = r["method"]
@@ -176,6 +211,12 @@ async def compute_national(conn, sc: dict, year_start: int, year_end: int,
         return NationalRefusal(name, "no final (expert or official) map yet for", missing)
     if not rows:
         return NationalRefusal(name, "no expert scores yet")
+
+    # EXPERTS' NATIONAL VALUES (client, 31 Dec 2026), then the administrator's.
+    if entered:
+        rows = [(p, d, h, e, entered[d]["value"] if d in entered else prod,
+                 absent and d not in entered, t)
+                for (p, d, h, e, prod, absent, t) in rows]
 
     # ADMINISTRATOR OVERRIDES (client NOTED-22/23 item 4). On the Expert and
     # Final national maps a division's H x E can be set directly; it replaces
@@ -204,7 +245,12 @@ async def compute_national(conn, sc: dict, year_start: int, year_end: int,
             json.dumps({**method_base, "sector_absent": absent, "track": t,
                         **({"national_override": {
                             "value": overrides[d]["value"], "note": overrides[d]["note"],
-                            "calculated": h * e}} if d in overrides else {})}),
+                            "calculated": None if h is None else h * e}}
+                           if d in overrides else {}),
+                        **({"national_experts": {
+                            "value": entered[d]["value"], "count": entered[d]["count"],
+                            "calculated": None if h is None else h * e}}
+                           if d in entered else {})}),
             lo, hi, basis)
            for (p, d, h, e, prod, absent, t) in rows]
     async with conn.transaction():

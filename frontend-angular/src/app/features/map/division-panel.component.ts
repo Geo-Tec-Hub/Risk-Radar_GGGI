@@ -11,6 +11,7 @@ import { NationalOverrideChange, VulnerabilityComposition, VulnerabilityQuery } 
 import { AssessmentResult } from '../../core/models/assessment.model';
 import { AuthService } from '../../core/services/auth.service';
 import { AssessmentFormComponent } from './assessment-form.component';
+import { NationalEntryComponent } from './national-entry.component';
 
 /**
  * FR-5.9/5.10/5.26: full score composition for the selected division.
@@ -22,7 +23,7 @@ import { AssessmentFormComponent } from './assessment-form.component';
 @Component({
   selector: 'app-division-panel',
   standalone: true,
-  imports: [DatePipe, DecimalPipe, FormsModule, AssessmentFormComponent],
+  imports: [DatePipe, DecimalPipe, FormsModule, AssessmentFormComponent, NationalEntryComponent],
   templateUrl: './division-panel.component.html',
   styleUrl: './division-panel.component.scss',
 })
@@ -82,6 +83,19 @@ export class DivisionPanelComponent {
     const v = this.overrideValue();
     return !this.overrideBusy() && v !== null && !Number.isNaN(v) &&
       this.overrideNote().trim().length >= 3;
+  }
+
+  /** National Expert map: experts enter one index value there, so the panel
+   * shows that value and who is behind it, not H, E and their variables. */
+  isNationalExpert(): boolean {
+    const q = this.query();
+    return q.indexScope === 'national' && q.track === 'expert';
+  }
+
+  onNationalEntryChanged(): void {
+    const division = this.division();
+    if (division) this.loadComposition(division.ds_code, this.query(), true);
+    this.nationalChanged.emit();
   }
 
   /** The override box: national scope, Expert or Final map, scored division, admin. */

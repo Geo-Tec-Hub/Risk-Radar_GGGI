@@ -1,0 +1,23 @@
+.ne__who {
+  margin-bottom: 0.75rem;
+
+  summary {
+    cursor: pointer;
+    font-weight: 500;
+  }
+
+  ul {
+    margin: 0.4rem 0 0;
+    padding-left: 1rem;
+  }
+
+  li {
+    margin-bottom: 0.3rem;
+  }
+}
+
+.ne__when {
+  display: block;
+  font-size: 0.75rem;
+  color: #868e96;
+}

@@ -18,7 +18,7 @@ import {
 import { AdminUser, CatalogItem, HazardType, NewVariable, RoleOption } from '../models/catalog.model';
 import { ImportBatch, ImportSummary } from '../models/import.model';
 import { ProfileScope, ProfileWeights, ProfileWeightsVersion, SaveWeightsPayload, encodeProfileScope } from '../models/profile.model';
-import { CoverageSummary, NationalOverrideChange, VulnerabilityComposition, VulnerabilityQuery, VulnerabilityUnit } from '../models/vulnerability.model';
+import { CoverageSummary, NationalEntryInfo, NationalEntryResult, NationalKey, NationalOverrideChange, VulnerabilityComposition, VulnerabilityQuery, VulnerabilityUnit } from '../models/vulnerability.model';
 import { AssessmentForm, AssessmentPayload, AssessmentResult } from '../models/assessment.model';
 
 /** The four import pickers, by display NAME as the import tab holds them. */
@@ -94,6 +94,27 @@ export class ApiClientService {
   }): Observable<{ ok: boolean; refused: string[] }> {
     return this.http.post<{ ok: boolean; refused: string[] }>(
       `${this.base}/national-overrides/undo`, body, WITH_CREDENTIALS);
+  }
+
+  /** GET /national-entries -- experts' national values for one division. */
+  getNationalEntries(key: NationalKey): Observable<NationalEntryInfo> {
+    return this.http.get<NationalEntryInfo>(`${this.base}/national-entries`,
+      { params: toHttpParams({ ...key, subsector: key.subsector ?? undefined }), withCredentials: true });
+  }
+
+  /** PUT /national-entries -- my national H x E for one division. */
+  saveNationalEntry(body: NationalKey & { value: number; note: string }): Observable<NationalEntryResult> {
+    return this.http.put<NationalEntryResult>(`${this.base}/national-entries`, body, WITH_CREDENTIALS);
+  }
+
+  /** POST /national-entries/undo -- take back my last change. */
+  undoNationalEntry(body: NationalKey & { entryId: number }): Observable<NationalEntryResult> {
+    return this.http.post<NationalEntryResult>(`${this.base}/national-entries/undo`, body, WITH_CREDENTIALS);
+  }
+
+  /** POST /national-entries/withdraw -- drop my request still waiting for approval. */
+  withdrawNationalEntry(body: NationalKey): Observable<NationalEntryResult> {
+    return this.http.post<NationalEntryResult>(`${this.base}/national-entries/withdraw`, body, WITH_CREDENTIALS);
   }
 
   /** GET /vulnerability -- results for the current filter selection. */
